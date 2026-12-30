@@ -1,0 +1,36 @@
+{
+  "name": "friday-being",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.20.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": "./dist/index.js",
+  "bin": {
+    "friday-being": "bin/friday-being.mjs"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "controls": "node scripts/controls.mjs",
+    "mutate": "node scripts/mutate.mjs",
+    "unit": "node scripts/verify.mjs unit",
+    "checks": "node scripts/verify.mjs checks",
+    "test": "pnpm build && pnpm typecheck && pnpm unit && pnpm checks",
+    "start": "pnpm build && node bin/friday-being.mjs",
+    "pack:cli": "pnpm build && node scripts/pack-cli.mjs"
+  },
+  "dependencies": {
+    "fridai-sdk": "file:vendor/fridai-sdk-3.1.0.tgz"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2",
+    "@vitest/coverage-v8": "5.1.2",
+    "typescript": "5.9.3",
+    "@types/node": "22.18.0",
+    "fast-check": "4.3.0",
+    "prettier": "3.6.2"
+  }
+}

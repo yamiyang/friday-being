@@ -2,7 +2,7 @@
 
 [Friday Being](../README.md) / Architecture
 
-**Status · Design proposal.** This document defines responsibilities and acceptance criteria. The diagrams describe intended behavior. Interface names, storage engines and deployment topology remain open to implementation review.
+**Status · The [personal host](host.md) implements the first memory milestone.** This document defines responsibilities and acceptance criteria. The diagrams describe intended behavior. Interface names, storage engines and deployment topology remain open to implementation review.
 
 ## What persists
 
@@ -111,4 +111,4 @@ Build the smallest experiment that can disprove the design. Use a local private 
 | 4. [Psyche](psyche.md)                             | Two initially identical individuals acquire different, reversible preferences from different histories.    |
 | 5. [Social activity](lifecycle.md#social-activity) | Peers exchange authorized knowledge within a shared conversation limit and independent owner limits.       |
 
-The first milestone deliberately omits a continuous background loop, real model calls, distributed hosting and a UI. The [development standards](development.md) define what counts as evidence for each step.
+The personal CLI supports real compatible models. The offline acceptance suite uses scripted responses. A continuous background loop, distributed hosting and a UI remain outside this milestone. The [development standards](development.md) define what counts as evidence for each step.

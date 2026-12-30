@@ -1,0 +1,32 @@
+name: Friday Being
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  personal-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.2
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Verify with a clean environment and no outbound network
+        run: |
+          sudo unshare --net -- sudo -u "$(id -un)" env -i HOME="$HOME" PATH="$PATH" CI=true bash -ec '
+            pnpm controls
+            pnpm test
+            pnpm mutate
+            pnpm pack:cli
+          '
+      - name: Upload the verified installable CLI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: friday-being
+          path: dist/friday-being-*.tgz
+          if-no-files-found: error
+          compression-level: 0

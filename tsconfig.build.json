@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "declaration": true, "rootDir": "packages/being/src", "outDir": "dist" },
+  "include": ["packages/being/src/**/*.ts"]
+}

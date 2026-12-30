@@ -2,7 +2,7 @@
 
 [Friday Being](../README.md) / Development standards
 
-These are requirements for the first implementation change and every change after it. This repository currently contains design documents only. There is no executable test suite or measured coverage yet.
+These are requirements for the first implementation change and every change after it. The [verification record](verification.md) describes the executable checks and measured scope.
 
 ## Review a design before implementing it
 
