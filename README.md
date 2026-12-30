@@ -2,7 +2,7 @@
 
 **What should an agent remember when the conversation ends?**
 
-Friday Being explores how a digital individual can carry memories, relationships and unfinished goals across many conversations. The design builds on [Friday Agent](https://github.com/yamiyang/friday). Agent runs a task. Being carries the individual’s history forward, even when the model or worker changes.
+Friday Being explores how a digital individual can carry memories, relationships and unfinished goals across many conversations. [Friday Agent](https://github.com/yamiyang/friday) handles each task. Being preserves the history that connects those tasks, even when the model or worker changes.
 
 [Architecture](docs/architecture.md) · [Memory network](docs/memory.md) · [Lifecycle and budgets](docs/lifecycle.md) · [Learning and behavior](docs/psyche.md) · [Development standards](docs/development.md)
 
@@ -18,15 +18,15 @@ Alice sends a file update to a remote machine. The connection drops before the r
 
 **In a new conversation**, Bob asks about a missing receipt. His memory index points to the team rule. He can retrieve the approved explanation. He cannot follow a link into Alice's private history.
 
-**Can one individual learn from another while keeping private memories private?** That is the first behavior we want to test.
+**Can one individual learn from another without gaining access to their private history?** That is the first question we want to test.
 
 ## Where Being fits
 
-| Project                                            | Responsibility                                                                                             |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| [Friday Agent](https://github.com/yamiyang/friday) | Executes a bounded run, calls models, checks permissions and dispatches tools through a Body.              |
+| Project                                            | Responsibility                                                                                                       |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| [Friday Agent](https://github.com/yamiyang/friday) | Executes a bounded run, calls models, checks permissions and dispatches tools through a Body.                        |
 | **Friday Being**                                   | Decides when to start a run, what the individual remembers and when to defer work to stay within the owner’s budget. |
-| Friday Chat                                        | Gives people a place to talk to individuals, manage them and inspect what they remember.                   |
+| Friday Chat                                        | Gives people a place to talk to individuals, manage them and inspect what they remember.                             |
 
 An application can use Friday Agent directly. Being adds a longer lifetime without requiring other Agent clients to adopt its ideas about memory or personality.
 
