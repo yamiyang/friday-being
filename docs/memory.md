@@ -88,6 +88,10 @@ A correction supersedes an earlier interpretation. A read may raise familiarity 
 
 ## Sleep and dreaming
 
+In 0.4, local sleep rebuilds tentative associations over the latest 64 private note labels. It matches normalized Latin letters and digits in runs of at least three ASCII characters, or adjacent pairs of Han characters. Each note can have at most three tentative links with weight 0.25. Overlap can be accidental. The directory marks these links in `tentative`. Their endpoints are scoped revision IDs. Correcting or forgetting either note hides the old link immediately.
+
+This pass stores no duplicate text, deletes no source evidence and calls no model. The rest of this section proposes richer maintenance and generative dreaming.
+
 Sleep is the primary maintenance period. Trigger it from pending experiences, contradictions, duplication and index pressure. The [scheduler](lifecycle.md) applies idle-time rules and budget limits.
 
 1. Select a bounded batch after the last checkpoint. Read a consistent source revision.

@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite'
+import { openBeing } from '../../packages/being/src/index.js'
 import { test, expect, vi, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -14,7 +16,7 @@ const env = {
   FRIDAY_MODEL: 'chat',
   FRIDAY_BASE_URL: 'https://gateway.invalid/v1',
 }
-function session() {
+function session(keychain?: (service: string, account: string) => string, clock = () => 42) {
   const home = mkdtempSync(join(tmpdir(), 'being-cli-'))
   homes.push(home)
   let id = 0
@@ -37,9 +39,10 @@ function session() {
       env: vars,
       input: Readable.from([input]),
       output: stdout,
-      now: () => 42,
+      now: clock,
       uuid: () => 'event-' + ++id,
       transport,
+      keychain,
     })
     return { output, code }
   }
@@ -51,6 +54,14 @@ function reply(content: string) {
     usage: { prompt_tokens: 55, completion_tokens: 7 },
   })
 }
+
+test('starting chat shows where to type and exiting immediately costs no model calls', async () => {
+  const { run, transport } = session()
+  const { code, output } = await run([], env, '/exit\n')
+  expect(code).toBe(0)
+  expect(transport).not.toHaveBeenCalled()
+  expect(output).toMatch(/Type a message and press Enter · \/exit to quit\nYou > $/)
+})
 
 test('chat uses the existing Friday profile, keeps the conversation and exits without extra model calls', async () => {
   const { run, profile, transport, home } = session()
@@ -133,18 +144,34 @@ test('without a valid profile the command fails before opening a connection and 
   expect((await run(['chat'])).code).toBe(2)
   expect(transport).not.toHaveBeenCalled()
 })
-test('a failed request is never retried across restarts, and the owner can reconcile before the next dispatch', async () => {
+test('after an interrupted turn the CLI can spend the remaining allowance without retrying', async () => {
   const { run, transport } = session()
-  transport.mockResolvedValueOnce(new Response('', { status: 401 }))
+  transport.mockResolvedValueOnce(new Response('', { status: 503 }))
   const first = await run(['run', 'hello'])
   expect(first.code).toBe(1)
-  expect(first.output).toContain('http_401')
-  expect(first.output).toContain('reconcile')
-  expect((await run(['run', 'again'])).output).toContain('reconcile')
+  expect(first.output).toContain('http_503')
   expect(transport).toHaveBeenCalledOnce()
-  const pending = JSON.parse((await run(['status'], {})).output).pending
-  expect((await run(['reconcile', pending, '0'], {})).code).toBe(0)
-  expect((await run(['run', 'again'])).output).toContain('ready')
+  const status = JSON.parse((await run(['status'], {})).output)
+  expect(status.interactive).toBe(59392)
+  expect(status.pending).toBeNull()
+  expect(status.held).toEqual([{ event: 'event-2', activity: 'interactive', reserved: 6144 }])
+  expect((await run(['run', 'new message'])).output).toContain('ready')
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(String(transport.mock.calls[1]![1]!.body)).not.toContain('hello')
+  const settled = await run(['reconcile', 'event-2', '10'], {})
+  expect(settled.code).toBe(0)
+  expect(JSON.parse(settled.output)).toMatchObject({ interactive: 65519, held: [] })
+})
+test('chat stays open after a gateway failure and shows the available balance', async () => {
+  const { run, transport } = session()
+  transport.mockRejectedValueOnce(new Error('unreachable'))
+  const result = await run([], env, 'first\nsecond\n/exit\n')
+  expect(result.output).toContain('65536')
+  expect(result.output).toContain('59392')
+  expect(result.output).toContain('transport_error')
+  expect(result.output).toContain('ready')
+  expect(result.code).toBe(0)
+  expect(transport).toHaveBeenCalledTimes(2)
 })
 test('owner controls work offline and invalid commands are rejected', async () => {
   const { run, transport } = session()
@@ -195,7 +222,335 @@ test('a blank settlement cannot release a pending reservation', async () => {
   const { run, transport } = session()
   transport.mockResolvedValueOnce(new Response('', { status: 503 }))
   await run(['run', 'hello'])
-  const { pending } = JSON.parse((await run(['status'], {})).output)
+  const { held } = JSON.parse((await run(['status'], {})).output)
+  const pending = held[0].event
   expect((await run(['reconcile', pending, ''], {})).code).toBe(2)
-  expect(JSON.parse((await run(['status'], {})).output).pending).toBe(pending)
+  expect(JSON.parse((await run(['status'], {})).output).held).toEqual(held)
+})
+
+const pin = {
+  baseURL: env.FRIDAY_BASE_URL,
+  apiKeyEnv: 'FRIDAY_API_KEY',
+  service: 'test-service',
+  account: 'user',
+}
+const localProfile = JSON.stringify({
+  provider: {
+    type: 'openai-compatible',
+    model: 'chat',
+    baseURL: pin.baseURL,
+    apiKeyEnv: pin.apiKeyEnv,
+  },
+})
+function pinKey(home: string, values: object) {
+  const root = join(home, '.friday', 'being')
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, 'keychain.json'), JSON.stringify(values), { mode: 0o600 })
+}
+test('a direct launch with no shell functions can resolve a matching macOS Keychain reference', async () => {
+  const keychain = vi.fn(() => 'mock-keychain-value')
+  const { run, home, profile, transport } = session(keychain)
+  profile(localProfile)
+  pinKey(home, pin)
+  const result = await run(['run', 'hi'], {})
+  expect(result.code).toBe(0)
+  expect(keychain).toHaveBeenCalledWith(pin.service, pin.account)
+  expect(result.output).not.toContain('mock-keychain-value')
+  expect(transport.mock.calls[0]![1]?.headers).toMatchObject({
+    Authorization: 'Bearer mock-keychain-value',
+  })
+  expect((await run(['run', 'hi'])).code).toBe(0)
+  expect(transport.mock.calls[1]![1]?.headers).toMatchObject({
+    Authorization: 'Bearer fixture-only',
+  })
+  expect((await run(['status'], {})).code).toBe(0)
+  expect(keychain).toHaveBeenCalledOnce()
+})
+test('a pin cannot supply credentials for a changed destination, malformed selector or environment-only setup', async () => {
+  const keychain = vi.fn(() => 'wrong')
+  const { run, profile, home, transport } = session(keychain)
+  pinKey(home, pin)
+  expect(
+    (await run(['run', 'hello'], { FRIDAY_MODEL: 'custom', FRIDAY_BASE_URL: pin.baseURL })).code,
+  ).toBe(2)
+  profile(localProfile)
+  for (const changed of [
+    { baseURL: 'https://other.invalid/v1' },
+    { apiKeyEnv: 'OTHER' },
+    { service: '' },
+    { account: 123 },
+  ]) {
+    pinKey(home, { ...pin, ...changed })
+    expect((await run(['run', 'hi'], {})).code).toBe(2)
+  }
+  expect(keychain).not.toHaveBeenCalled()
+  expect(transport).not.toHaveBeenCalled()
+})
+test('a locked Keychain fails locally without displaying lookup details', async () => {
+  const { home, profile, run, transport } = session(() => {
+    throw Error('secret-output')
+  })
+  profile(localProfile)
+  pinKey(home, pin)
+  const result = await run(['chat'], {})
+  expect(result.code).toBe(2)
+  expect(result.output).toContain('Keychain')
+  expect(result.output).not.toContain('secret-output')
+  expect(transport).not.toHaveBeenCalled()
+})
+
+test('an unconfigured host and a host without a Keychain adapter both keep the explicit key requirement', async () => {
+  const lookup = vi.fn(() => 'not-used')
+  for (const adapter of [lookup, undefined]) {
+    const { profile, run, home } = session(adapter)
+    profile(localProfile)
+    if (!adapter) pinKey(home, pin)
+    const result = await run(['chat'], {})
+    expect(result.code).toBe(2)
+    expect(result.output).toContain('FRIDAY_API_KEY')
+  }
+  expect(lookup).not.toHaveBeenCalled()
+})
+
+test('only the owner can park a stopped legacy turn by its exact event without model traffic', async () => {
+  const { run, transport, home } = session()
+  const initial = JSON.parse((await run(['status'], {})).output)
+  expect(initial).toMatchObject({ interactive: 65536, maintenance: 0, pending: null })
+  const db = new DatabaseSync(join(home, '.friday', 'being', 'memory.sqlite'))
+  const person = openBeing(db, {
+    scope: { tenant: 'local', owner: 'self', id: 'Friday' },
+    now: () => 1,
+    maxOutput: 2048,
+  })
+  await person.send(
+    { event: 'old', session: 's', user: 'hello', audience: 'owner' },
+    {
+      async *generate() {
+        yield { type: 'error', code: 'timeout', retryable: false }
+      },
+    },
+  )
+  db.close()
+  const blocked = await run(['run', 'hello'])
+  expect(blocked.code).toBe(1)
+  expect(blocked.output).toContain('friday-being hold old')
+  expect((await run(['hold', 'wrong'], {})).code).toBe(2)
+  const held = await run(['hold', 'old'], {})
+  expect(held.code).toBe(0)
+  expect(JSON.parse(held.output)).toMatchObject({
+    interactive: 59392,
+    pending: null,
+    held: [{ event: 'old', reserved: 6144 }],
+  })
+  expect(transport).not.toHaveBeenCalled()
+  expect((await run(['run', 'next'])).output).toContain('ready')
+})
+
+test('an invalid completion count never reuses an earlier failure or clears another hold', async () => {
+  const { run, transport } = session()
+  transport.mockResolvedValueOnce(new Response('', { status: 401 })).mockResolvedValueOnce(
+    Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: 'invalid' } }],
+      usage: { prompt_tokens: 9, completion_tokens: 3000 },
+    }),
+  )
+  const result = await run([], env, 'first\nsecond\n/exit\n')
+  expect(result.output).toContain('http_401')
+  expect(result.output).toContain('invalid_usage')
+  const status = JSON.parse((await run(['status'], {})).output)
+  expect(status.held).toHaveLength(2)
+  expect(status.interactive).toBe(53248)
+  expect((await run(['reconcile', status.held[0].event, '0'], {})).code).toBe(0)
+  expect(JSON.parse((await run(['status'], {})).output).held).toEqual([status.held[1]])
+})
+test('psyche and sleep are offline commands, with no model or credentials required', async () => {
+  const { run, transport } = session()
+  for (const command of ['psyche', 'sleep']) {
+    const result = await run([command], {})
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.output)).toMatchObject({
+      emotion: 'calm',
+      strategy: 'direct',
+      fatigue: 0,
+    })
+  }
+  expect(transport).not.toHaveBeenCalled()
+})
+test('chat controls rate only the delivered turn, correct a rating and rest without extra paid calls', async () => {
+  const { run, transport } = session()
+  const result = await run(
+    [],
+    env,
+    '/feedback bad\nhello\n/feedback bad\n/psyche\n/feedback good\n/feedback clear\n/sleep\n/exit\n',
+  )
+  expect(transport).toHaveBeenCalledOnce()
+  expect(result.output).toContain('No delivered reply')
+  expect(result.output).toContain('frustration')
+  expect(result.output).toContain('satisfaction')
+  const state = JSON.parse((await run(['psyche'], {})).output)
+  expect(state.preferences.direct).toBe(0)
+  expect(state.fatigue).toBe(0)
+  expect((await run(['status'], {})).output).toContain('65529')
+})
+test('ratings stick to the host domain and an interrupted turn clears the previous target', async () => {
+  const { run, transport } = session()
+  transport.mockResolvedValueOnce(reply('ready')).mockRejectedValueOnce(new Error('gone'))
+  const scoped = { ...env, FRIDAY_BEING_DOMAIN: 'design' }
+  const result = await run(
+    [],
+    scoped,
+    'hello\n/feedback good\nagain\n/feedback bad\n/feedback invalid\n/exit\n',
+  )
+  expect(result.output).toContain('No delivered reply')
+  expect(result.output).toContain('/feedback good|bad|clear')
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(JSON.parse((await run(['psyche'], scoped)).output).preferences.direct).toBe(0.4)
+  expect(JSON.parse((await run(['psyche'], {})).output).preferences.direct).toBe(0)
+})
+
+test('the CLI independently evaluates a correction with the saved provider and no tool catalog', async () => {
+  const { profile, transport, run } = session()
+  profile(localProfile)
+  transport.mockImplementation(async (_, opts) => {
+    const body = JSON.parse(String(opts!.body))
+    return body.messages[0].content.includes('Friday Critic')
+      ? reply(
+          JSON.stringify({
+            progress: -1,
+            social: -0.6,
+            knowledge: 0.8,
+            surprise: 0.5,
+            confidence: 0.9,
+            attribution: 'strategy',
+          }),
+        )
+      : reply('answer')
+  })
+  const result = await run([], env, 'derive it\n这个不对，请再检查一下\n/exit\n')
+  expect(result.code).toBe(0)
+  expect(transport).toHaveBeenCalledTimes(3)
+  const [endpoint, opts] = transport.mock.calls.find(([, o]) =>
+    String(o!.body).includes('Friday Critic'),
+  )!
+  expect(endpoint).toBe(env.FRIDAY_BASE_URL + '/chat/completions')
+  expect(opts!.headers).toMatchObject({ Authorization: 'Bearer fixture-only' })
+  const body = JSON.parse(String(opts!.body))
+  expect(body.messages).toHaveLength(2)
+  expect(body.model).toBe('chat')
+  expect(body.max_completion_tokens).toBe(256)
+  expect(body.tools).toBeUndefined()
+  expect(result.output).not.toContain('attribution')
+  const state = JSON.parse((await run(['psyche'], {})).output)
+  expect(state.preferences.direct).toBeCloseTo(-0.18)
+  const status = JSON.parse((await run(['status'], {})).output)
+  expect(status.interactive).toBe(65522)
+  expect(status.critic).toMatchObject({ dailyTokens: 8192, spent: 62, attempts: 1, accepted: 1 })
+})
+
+test('a separate critic model uses the original endpoint and can be turned off without changing the actor', async () => {
+  for (const cap of ['0', '8192']) {
+    const { run, profile, transport } = session()
+    profile(
+      JSON.stringify({
+        provider: {
+          type: 'openai-compatible',
+          model: 'actor',
+          apiKeyEnv: 'KEY',
+          baseURL: env.FRIDAY_BASE_URL,
+          tokenParameter: 'max_tokens',
+        },
+      }),
+    )
+    const result = await run(
+      [],
+      { KEY: 'synthetic', FRIDAY_BEING_CRITIC_TOKENS: cap, FRIDAY_BEING_CRITIC_MODEL: 'judge' },
+      'question\nthanks, that works\n/exit\n',
+    )
+    expect(result.code).toBe(0)
+    const requests = transport.mock.calls.map(([, o]) => JSON.parse(String(o!.body)))
+    expect(requests.map((r) => r.model)).toEqual(
+      cap === '0' ? ['actor', 'actor'] : ['actor', 'actor', 'judge'],
+    )
+    if (cap !== '0') expect(requests.at(-1).max_tokens).toBe(256)
+  }
+})
+test('invalid critic configuration never triggers a model', async () => {
+  const { transport, run } = session()
+  expect(
+    (await run([], { ...env, FRIDAY_BEING_CRITIC_TOKENS: 'oops' }, 'hello\n')).output,
+  ).toContain('FRIDAY_BEING_CRITIC_TOKENS')
+  expect(transport).not.toHaveBeenCalled()
+})
+
+test('critic counters can be read within chat and offline with no model calls', async () => {
+  const { run, transport } = session()
+  const result = await run([], env, '/critic\n/exit\n')
+  expect(result.output).toContain('0/8 reviews')
+  expect(transport).not.toHaveBeenCalled()
+  const offline = await run(['critic'], {})
+  expect(offline.code).toBe(0)
+  expect(JSON.parse(offline.output)).toMatchObject({
+    attempts: 0,
+    accepted: 0,
+    remaining: 8192,
+    spent: 0,
+    limit: 8,
+  })
+  expect(transport).not.toHaveBeenCalled()
+})
+
+test('life inspection, timezone, one-shot ticks and the foreground loop work without credentials', async () => {
+  const { run, transport } = session()
+  const local = { FRIDAY_BEING_TIMEZONE: 'Asia/Shanghai' }
+  const initial = await run(['life'], local)
+  expect(initial.code).toBe(0)
+  expect(JSON.parse(initial.output)).toMatchObject({
+    phase: 'dormant',
+    timeZone: 'Asia/Shanghai',
+    localHour: 8,
+  })
+  expect(await run(['tick'], local)).toEqual(initial)
+  expect((await run(['life'], { FRIDAY_BEING_TIMEZONE: 'Not/AZone' })).output).toContain(
+    'FRIDAY_BEING_TIMEZONE',
+  )
+  expect((await run([], env, '/life\n/exit\n')).output).toContain('dormant')
+  vi.useFakeTimers()
+  try {
+    const live = run(['start'], local)
+    await vi.advanceTimersByTimeAsync(61000)
+    const stop = await run(['stop'], local)
+    expect(stop.code).toBe(0)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect((await live).output).toContain('Lifecycle')
+  } finally {
+    vi.useRealTimers()
+  }
+  expect(transport).not.toHaveBeenCalled()
+})
+
+test('the local runner reports an opted-in notice once and stops from the same individual', async () => {
+  const hour = 3600000
+  let clock = Date.UTC(2026, 0, 1, 12)
+  const { run, transport } = session(undefined, () => clock)
+  const local = { FRIDAY_BEING_TIMEZONE: 'UTC', FRIDAY_BEING_CHECKINS: '1' }
+  for (let i = 0; i < 6; i++) {
+    clock += 24 * hour
+    expect((await run(['run', 'hi'], { ...local, ...env })).code).toBe(0)
+  }
+  for (let i = 0; i < 69; i++) {
+    expect(JSON.parse((await run(['tick'], local)).output).notice).toBeUndefined()
+    clock += hour
+  }
+  vi.useFakeTimers()
+  try {
+    const live = run(['start'], local)
+    await vi.advanceTimersByTimeAsync(61000)
+    await run(['stop'], local)
+    await vi.advanceTimersByTimeAsync(60000)
+    const result = await live
+    expect(result.output.match(/Checking in/g)).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+  expect(transport).toHaveBeenCalledTimes(6)
 })

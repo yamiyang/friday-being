@@ -1,12 +1,13 @@
+import type { Strategy } from './psyche.js'
 import { digest, text, type initialize, type Note } from './store.js'
-import { rank } from './graph.js'
+import { rank, type Edge } from './graph.js'
 
 export interface View {
   session: string
   audience: 'owner' | 'team'
 }
 type Store = ReturnType<typeof initialize>
-export function memory(store: Store, notes: readonly Note[] = []) {
+export function memory(store: Store, notes: readonly Note[] = [], dreams: () => Edge[] = () => []) {
   const rules = new Map<string, Note>()
   for (const { id, label, detail, revision, source, status, proof, at } of notes) {
     if (rules.has(id) || status !== 'verified' || !Number.isSafeInteger(revision) || revision < 1)
@@ -23,7 +24,7 @@ export function memory(store: Store, notes: readonly Note[] = []) {
     })
   }
   const catalog = digest([...rules.values()])
-  function project(view: View, query: string) {
+  function project(view: View, query: string, strategy: Strategy, focused: boolean) {
     const { audience, session } = view
     if (audience !== 'owner' && audience !== 'team') throw Error('INVALID_VIEW')
     const personal = audience === 'owner'
@@ -52,10 +53,36 @@ export function memory(store: Store, notes: readonly Note[] = []) {
       for (const rule of rules.values())
         nodes.push({ ...rule, key: 'team:' + rule.id, space: 'team' })
     }
-    const ranked = rank(nodes, personal && profile.team ? store.links() : [], spaces, query)
-    const selected = ranked.slice(0, 12)
+    const edges = personal && profile.team ? store.links() : []
+    if (personal) edges.push(...dreams())
+    const ranked = rank(nodes, edges, spaces, query)
+    if (personal && strategy !== 'direct') {
+      const priority = strategy === 'verify' ? 'uncertain' : 'claim'
+      // Extend attention once, through private nodes only. Explicit matches still win.
+      const adjacent = new Set<string>()
+      if (strategy === 'explore') {
+        for (const node of ranked) {
+          if (node.space === 'private' && node.score > 0)
+            for (const key of node.related) adjacent.add(key)
+        }
+      }
+      const reached = (node: (typeof ranked)[number]) =>
+        node.space === 'private' && adjacent.has(node.key)
+      ranked.sort(
+        (a, b) =>
+          b.score - a.score ||
+          Number(reached(b)) - Number(reached(a)) ||
+          Number(b.status === priority) - Number(a.status === priority),
+      )
+    }
+    // A narrow focus drops only filler. Preserve matches and the mounted team slot.
     const mounted = ranked.find((n) => n.space === 'team')
-    if (mounted && !selected.includes(mounted)) selected[11] = mounted
+    const selected = ranked.slice(0, 12).filter((n, i) => !focused || i < 6 || n.score > 0)
+    if (mounted && !selected.includes(mounted)) {
+      const last = selected.length - 1
+      if (selected.length < 12 && selected[last]!.score > 0) selected.push(mounted)
+      else selected[last] = mounted
+    }
     const refs = new Map(
       selected.map((n) => [n.key, digest(version, n.key, n.revision).slice(0, 24)]),
     )
@@ -65,6 +92,9 @@ export function memory(store: Store, notes: readonly Note[] = []) {
         space: n.space,
         label: n.label,
         status: n.status,
+        tentative: n.related
+          .filter((k) => n.space === 'private' && k.startsWith('private:') && refs.has(k))
+          .map((k) => refs.get(k)!),
         related: n.related.filter((k) => refs.has(k)).map((k) => refs.get(k)!),
       },
       id: n.id,
@@ -72,14 +102,37 @@ export function memory(store: Store, notes: readonly Note[] = []) {
     }))
   }
   return {
-    directory(view: View, query: string) {
-      return project(view, query).map((n) => n.entry)
+    directory(view: View, query: string, strategy: Strategy = 'direct', focused = false) {
+      return project(view, query, strategy, focused).map((n) => n.entry)
     },
-    recall(view: View, query: string, ref: string) {
-      const hit = project(view, query).find((n) => n.entry.ref === ref)
+    recall(
+      view: View,
+      query: string,
+      ref: string,
+      strategy: Strategy = 'direct',
+      onPrivateRead?: (revision: number) => void,
+      focused = false,
+    ) {
+      const current = project(view, query, strategy, focused)
+      const hit = current.find((n) => n.entry.ref === ref)
       if (!hit) throw Error('UNAVAILABLE')
       const note =
         hit.entry.space === 'team' ? rules.get(hit.id)! : store.evidence(hit.id, hit.revision)
+      if (hit.entry.space === 'private') {
+        onPrivateRead?.(note.revision)
+        if (strategy === 'verify') {
+          // Cite other visible statuses without opening or endorsing another record.
+          const otherRecords = current
+            .filter(
+              ({ entry }) =>
+                entry.space === 'private' &&
+                entry.status !== note.status &&
+                entry.label.toLowerCase() === note.label.toLowerCase(),
+            )
+            .map(({ entry }) => ({ ref: entry.ref, status: entry.status }))
+          if (otherRecords.length) return { ...note, otherRecords }
+        }
+      }
       return { ...note }
     },
     associate(id: string, target: string, expected: number) {

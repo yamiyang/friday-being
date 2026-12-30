@@ -31,7 +31,7 @@ export function ledger(
       key,
     )
   }
-  function reserve(event: string, activity: Activity, amount: number) {
+  function reserve(event: string, activity: Activity, amount: number, before?: () => void) {
     text(event)
     if (
       (activity !== 'interactive' && activity !== 'maintenance') ||
@@ -47,32 +47,56 @@ export function ledger(
       if (wallet[activity] < amount) return false
       db.prepare('INSERT INTO runs VALUES(?,?,?,?,NULL)').run(key, event, activity, amount)
       update(activity, -amount, event)
+      before?.()
       return true
     })
   }
-  function settle(event: string, used: number) {
+  // Keep the entire debit and the unresolved receipt, but release the dispatch slot.
+  function hold(event: string) {
+    const result = db
+      .prepare('UPDATE wallets SET pending=NULL WHERE space=? AND pending=?')
+      .run(key, event)
+    if (result.changes !== 1) throw Error('INVALID_SETTLEMENT')
+  }
+  function holds() {
+    return db
+      .prepare(
+        `SELECT event,activity,reserved FROM runs WHERE space=? AND charged IS NULL
+      AND event IS NOT (SELECT pending FROM wallets WHERE space=?) ORDER BY rowid`,
+      )
+      .all(key, key)
+  }
+  function settle(event: string, used: number, after?: () => void) {
     atomic(db, () => {
       const row = db
         .prepare('SELECT activity,reserved FROM runs WHERE space=? AND event=? AND charged IS NULL')
         .get(key, event)
       if (!row || !Number.isSafeInteger(used) || used < 0 || used > Number(row.reserved))
         throw Error('INVALID_SETTLEMENT')
+      const { pending } = balance()
+      if (pending && pending !== event) throw Error('PENDING_RUN')
       db.prepare('UPDATE runs SET charged=? WHERE space=? AND event=?').run(used, key, event)
       update(row.activity as Activity, Number(row.reserved) - used, null)
+      after?.()
     })
   }
   function fund(amount: number) {
     return atomic(db, () => {
       const wallet = balance()
       if (wallet.pending) throw Error('PENDING_RUN')
+      const refundable = db
+        .prepare(
+          "SELECT COALESCE(SUM(reserved),0) AS total FROM runs WHERE space=? AND activity='interactive' AND charged IS NULL",
+        )
+        .get(key)!
       if (
         !Number.isSafeInteger(amount) ||
         amount <= 0 ||
-        !Number.isSafeInteger(wallet.interactive + amount)
+        !Number.isSafeInteger(wallet.interactive + amount + Number(refundable.total))
       )
         throw Error('INVALID_BUDGET')
       update('interactive', amount, null)
     })
   }
-  return { balance, reserve, settle, fund }
+  return { balance, reserve, settle, fund, hold, holds }
 }

@@ -13,13 +13,32 @@ interface Host {
   output: Writable
   uuid: () => string
   now: () => number
+  keychain?: (service: string, account: string) => string
   transport?: CompatibleOptions['transport']
 }
 const help =
-  'friday-being [chat | run "message" | status | memory | fund AMOUNT | reconcile EVENT USED | --help]\n'
-function connect({ home, env, transport }: Host) {
+  'friday-being [chat | run "message" | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
+// A shell-independent credential reference must be bound to the saved destination.
+function fromKeychain(home: string, lookup: Host['keychain'], baseURL: string, apiKeyEnv: string) {
+  const file = join(home, '.friday', 'being', 'keychain.json')
+  if (!lookup || !existsSync(file)) return
+  const pin = JSON.parse(readFileSync(file, 'utf8'))
+  if (
+    pin.baseURL !== baseURL ||
+    pin.apiKeyEnv !== apiKeyEnv ||
+    ![pin.service, pin.account].every((value) => typeof value === 'string' && value.trim())
+  )
+    return
+  try {
+    return lookup(pin.service, pin.account)
+  } catch {
+    throw Error('KEYCHAIN_UNAVAILABLE')
+  }
+}
+function connect({ home, env, transport, keychain }: Host) {
   const path = join(home, '.friday', 'config.json')
-  const profile = existsSync(path)
+  const saved = existsSync(path)
+  const profile = saved
     ? JSON.parse(readFileSync(path, 'utf8')).provider
     : {
         type: 'openai-compatible',
@@ -37,9 +56,9 @@ function connect({ home, env, transport }: Host) {
     !apiKeyEnv
   )
     throw Error('CONFIG')
-  const apiKey = env[apiKeyEnv]
+  const apiKey = env[apiKeyEnv] || (saved && fromKeychain(home, keychain, baseURL, apiKeyEnv))
   if (!apiKey) throw Error('MISSING_KEY')
-  const upstream = openAICompatible({
+  const shared = {
     baseURL,
     model,
     apiKey,
@@ -48,17 +67,20 @@ function connect({ home, env, transport }: Host) {
     tokenParameter,
     timeoutMs,
     allowTextStop: true,
-  })
+  }
+  const upstream = openAICompatible(shared)
+  const reviewer = openAICompatible({ ...shared, model: env.FRIDAY_BEING_CRITIC_MODEL || model })
   let failure = ''
   const provider: ModelProvider = {
     async *generate(input, options) {
+      failure = 'invalid_usage'
       for await (const e of upstream.generate(input, options)) {
         if (e.type === 'error') failure = e.code
         yield e
       }
     },
   }
-  return { provider, failure: () => failure }
+  return { provider, reviewer, failure: () => failure }
 }
 
 export async function main(argv: string[], host: Host): Promise<number> {
@@ -70,15 +92,31 @@ export async function main(argv: string[], host: Host): Promise<number> {
   }
   if (
     argv.length !==
-      ({ chat: 1, run: 2, status: 1, memory: 1, fund: 2, reconcile: 3 } as Record<string, number>)[
-        command
-      ] &&
+      (
+        {
+          chat: 1,
+          run: 2,
+          psyche: 1,
+          sleep: 1,
+          status: 1,
+          life: 1,
+          start: 1,
+          stop: 1,
+          tick: 1,
+          critic: 1,
+          memory: 1,
+          fund: 2,
+          hold: 2,
+          reconcile: 3,
+        } as Record<string, number>
+      )[command] &&
     argv.length !== 0
   ) {
     host.output.write(help)
     return 2
   }
   let db: DatabaseSync | undefined
+  let drain: (() => Promise<void>) | undefined
   let error = 'Cannot open the personal SQLite store.'
   try {
     const name = host.env.FRIDAY_BEING_NAME ?? 'Friday'
@@ -87,7 +125,17 @@ export async function main(argv: string[], host: Host): Promise<number> {
     const path = join(root, 'memory.sqlite')
     db = new DatabaseSync(path)
     chmodSync(path, 0o600)
+    // The foreground runner and the chat terminal can commit at the same time.
+    db.exec('PRAGMA busy_timeout = 3000')
+    let reviewer: ModelProvider
+    const dailyTokens = Number(host.env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192)
+    error = 'Check FRIDAY_BEING_TIMEZONE and the personal store.'
     const person = openBeing(db, {
+      timeZone: host.env.FRIDAY_BEING_TIMEZONE,
+      critic: {
+        dailyTokens,
+        provider: { generate: (input, opts) => reviewer.generate(input, opts) },
+      },
       scope: { tenant: 'local', owner: 'self', id: name },
       identity: { name, gender: '', persona: '' },
       now: host.now,
@@ -95,57 +143,174 @@ export async function main(argv: string[], host: Host): Promise<number> {
       maxOutput: 2048,
       learnFromOwner: true,
     })
+    drain = person.drain
+    const checkIns = host.env.FRIDAY_BEING_CHECKINS === '1'
+    const watch = { available: checkIns, allowCheckIn: checkIns }
+    if (command === 'start') {
+      print('Lifecycle running in the foreground. Use Ctrl+C or friday-being stop to exit.')
+      await person.start(watch, () =>
+        print('Checking in. I am here if you want to pick up our conversation.'),
+      )
+      return 0
+    }
+    if (command === 'stop') {
+      person.stop()
+      print('Stop requested. The local runner checks once per minute.')
+      return 0
+    }
+    if (command === 'life' || command === 'tick') {
+      print(JSON.stringify(command === 'tick' ? person.tick(watch) : person.life()))
+      return 0
+    }
+    const domain = host.env.FRIDAY_BEING_DOMAIN ?? 'general'
+    if (command === 'critic') {
+      print(JSON.stringify(person.criticStatus()))
+      return 0
+    }
+    if (command === 'psyche' || command === 'sleep') {
+      if (command === 'sleep') person.sleep()
+      print(JSON.stringify(person.psyche(domain)))
+      return 0
+    }
     const view = { session: host.uuid(), audience: 'owner' as const }
     if (command === 'memory') {
       print(JSON.stringify(person.directory(view, '')))
       return 0
     }
-    if (command === 'status' || command === 'fund' || command === 'reconcile') {
+    if (
+      command === 'status' ||
+      command === 'fund' ||
+      command === 'hold' ||
+      command === 'reconcile'
+    ) {
       error = 'Invalid budget operation. Check status and the event ID.'
       if (command === 'fund') person.fund(Number(arg))
+      if (command === 'hold') person.hold(arg!)
       if (command === 'reconcile') {
         if (!/^\d+$/.test(value!)) throw Error('INVALID_SETTLEMENT')
         person.reconcile(arg!, Number(value))
       }
-      print(JSON.stringify(person.balance()))
+      print(
+        JSON.stringify({
+          ...person.balance(),
+          life: person.life(),
+          held: person.holds(),
+          critic: person.criticStatus(),
+        }),
+      )
       return 0
     }
-    error = 'Check ~/.friday/config.json or set FRIDAY_BASE_URL, FRIDAY_MODEL and FRIDAY_API_KEY.'
-    const model = connect(host)
-    error = 'Unable to complete this request. Check the input and local status.'
-    async function send(user: string) {
-      if (!person.balance().pending) {
-        const result = await person.send({ ...view, event: host.uuid(), user }, model.provider)
-        if (result.status === 'completed') {
-          print(result.output.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''))
-          return 0
-        }
-        if (result.status === 'deferred') {
-          print('Insufficient output allowance. Use status or fund AMOUNT.')
-          return 1
-        }
-        if (result.status !== 'unsettled') {
-          print('Request stopped (' + result.status + ').')
-          return 1
-        }
-        print('Usage unresolved (' + model.failure() + ').')
-      }
+    const { pending } = person.balance()
+    if (pending) {
       print(
-        'Check usage before sending again. Run reconcile ' +
-          person.balance().pending +
-          ' USED with the verified output tokens.',
+        'A previous turn is pending. Only after it has stopped, keep its reserve and continue with friday-being hold ' +
+          pending,
       )
       return 1
     }
+    error = 'Check ~/.friday/config.json or set FRIDAY_BASE_URL, FRIDAY_MODEL and FRIDAY_API_KEY.'
+    const model = connect(host)
+    reviewer = model.reviewer
+    error = 'Unable to complete this request. Check the input and local status.'
+    let last: { event: string; revision: number } | undefined
+    function describe() {
+      const state = person.psyche(domain)
+      print(
+        'Psyche · ' +
+          state.emotion +
+          ' · pleasure ' +
+          state.pleasure.toFixed(1) +
+          ' · strategy ' +
+          state.strategy +
+          ' · mood ' +
+          state.mood.toFixed(2) +
+          ' · fatigue ' +
+          Math.round(state.fatigue * 100) +
+          '% · budget pressure ' +
+          Math.round(state.pressure * 100) +
+          '%',
+      )
+    }
+    function rate(message: string) {
+      const rating = message.slice('/feedback '.length)
+      if (rating !== 'good' && rating !== 'bad' && rating !== 'clear')
+        print('Usage: /feedback good|bad|clear')
+      else if (!last) print('No delivered reply to rate in this conversation.')
+      else {
+        last.revision = person.feedback(last.event, last.revision, rating)
+        describe()
+      }
+    }
+    async function send(user: string) {
+      last = undefined
+      const event = host.uuid()
+      const result = await person.send({ ...view, event, domain, user }, model.provider)
+      if (result.status === 'completed') {
+        last = { event, revision: 0 }
+        print(result.output.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''))
+        return 0
+      }
+      if (result.status === 'deferred') {
+        print('Insufficient output allowance. Use status or fund AMOUNT.')
+        return 1
+      }
+      if (result.status !== 'unsettled') {
+        print('Request stopped (' + result.status + ').')
+        return 1
+      }
+      person.hold(result.event)
+      print(
+        'Request failed (' +
+          model.failure() +
+          '). Usage unknown. Reservation held for ' +
+          result.event +
+          '.',
+      )
+      print('Available output tokens: ' + person.balance().interactive + '. No automatic retry.')
+      return command === 'chat' ? 0 : 1
+    }
     if (command === 'run') return await send(arg!)
-    const reader = createInterface({ input: host.input, output: host.output, historySize: 0 })
+    const reader = createInterface({
+      input: host.input,
+      output: host.output,
+      historySize: 0,
+      prompt: 'You > ',
+    })
     try {
-      print('Friday Being · ' + JSON.stringify(name) + ' · private memory on · /exit to quit')
+      print('Friday Being · ' + JSON.stringify(name) + ' · private memory on')
+      print('Available output tokens: ' + person.balance().interactive)
+      print(
+        'Critic · ' +
+          person.criticStatus().remaining +
+          ' tokens available today · /critic for details',
+      )
+      print('Local commands · /life · /psyche · /sleep · /feedback good|bad|clear')
+      print('Type a message and press Enter · /exit to quit')
       reader.prompt()
       for await (const line of reader) {
         const message = line.trim()
         if (message === '/exit') break
-        if (message && (await send(message))) return 1
+        if (message === '/life') print(JSON.stringify(person.life()))
+        else if (message === '/critic') {
+          const stats = person.criticStatus()
+          print(
+            'Critic · ' +
+              stats.attempts +
+              '/' +
+              stats.limit +
+              ' reviews · ' +
+              stats.accepted +
+              ' accepted · ' +
+              stats.spent +
+              '/' +
+              stats.dailyTokens +
+              ' tokens used or reserved today (UTC)',
+          )
+        } else if (message === '/psyche' || message === '/sleep') {
+          if (message === '/sleep') person.sleep()
+          describe()
+        } else if (message.startsWith('/feedback')) rate(message)
+        else if (message && (await send(message))) return 1
         reader.prompt()
       }
       return 0
@@ -153,6 +318,11 @@ export async function main(argv: string[], host: Host): Promise<number> {
       reader.close()
     }
   } catch (e) {
+    if (e instanceof Error && e.message === 'INVALID_CRITIC_LIMIT')
+      error = 'Set FRIDAY_BEING_CRITIC_TOKENS to a nonnegative integer.'
+    if (e instanceof Error && e.message === 'KEYCHAIN_UNAVAILABLE')
+      error =
+        'Unable to read the configured macOS Keychain entry. Check that your login keychain is unlocked.'
     print(
       e instanceof Error && e.message === 'MISSING_KEY'
         ? 'Set the API key environment variable named by apiKeyEnv (default FRIDAY_API_KEY).'
@@ -160,6 +330,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
     )
     return 2
   } finally {
+    await drain?.()
     db?.close()
   }
 }

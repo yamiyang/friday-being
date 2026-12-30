@@ -4,6 +4,35 @@ import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 const faults = [
+  ['index', 'prompt: {', 'prompt: { projectRules: JSON.stringify(internal),'],
+  ['psyche', 'execute: () => introspect(read())', 'execute: () => JSON.stringify(read())'],
+  ['hosted', 'state = snapshot(host)', 'state = snapshot(transient())'],
+  ['hosted', 'tired(state) ? 6 : 24', '24'],
+  ['index', "if (internal) grants.push('introspect')", ''],
+  ['psyche', 'focused: tired(state)', 'focused: false'],
+  ['memory', "if (strategy === 'verify')", 'if (true)'],
+  ['memory', 'entry.status !== note.status', 'true'],
+  ['memory', "if (strategy === 'explore')", 'if (false)'],
+  ['memory', '!focused || i < 6 || n.score > 0', '!focused || i < 6'],
+  [
+    'memory',
+    'const current = project(view, query, strategy, focused)',
+    'const current = project(view, query, strategy, false)',
+  ],
+  ['lifecycle', 'days.size >= 5', 'false'],
+  ['lifecycle', "state.phase !== 'awake' || busy()", "state.phase !== 'awake'"],
+  ['lifecycle', 'allowCheckIn === true', 'true'],
+  ['lifecycle', 'state.localHour >= 9', 'true'],
+  ['lifecycle', 'at - 20 * hour', 'at'],
+  ['lifecycle', 'at - Number(watch.seen) <= maxGap', 'true'],
+  ['psyche', 'const gain = 1 - adaptation', 'const gain = 1'],
+  ['dream', 'a.degree >= 3', 'false'],
+  ['critic', 'budget.attempts >= limit', 'false'],
+  ['critic', 'budget.remaining < reserve', 'false'],
+  ['critic', "v.attribution !== 'strategy'", 'false'],
+  ['critic', 'range(v.confidence, 0.7)', 'range(v.confidence, 0.1)'],
+  ['critic', 'current() &&', 'true &&'],
+  ['psyche', 'f.revision IS NULL AND c.space', 'c.space'],
   ['memory', "const personal = audience === 'owner'", 'const personal = true'],
   ['memory', 'if (profile.team)', 'if (true)'],
   ['memory', 'profile.policy,', '0,'],
@@ -15,6 +44,12 @@ const faults = [
   ['ledger', 'used > Number(row.reserved)', 'false'],
   ['index', 'if (outstanding)', 'if (false)'],
   ['index', 'learnFromOwner === true', 'true'],
+  ['psyche', 'row.domain === domain', 'true'],
+  ['psyche', 'row.rested) {', 'true) {'],
+  ['psyche', "AND outcome='delivered'", ''],
+  ['psyche', '!seen.has(row.source)', 'true'],
+  ['psyche', '0.4 * confidence', '0.4 * 1'],
+  ['memory', "strategy === 'verify' ? 'uncertain' : 'claim'", "'claim'"],
 ]
 const cwd = mkdtempSync('.controls-mutation-')
 try {

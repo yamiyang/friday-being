@@ -10,6 +10,12 @@ import {
   type Note,
 } from './store.js'
 import { ledger, type Allowance, type Activity } from './ledger.js'
+import { critic, type Candidate, type CriticOptions } from './critic.js'
+export type { CriticOptions, TickOptions }
+import { dreaming } from './dream.js'
+import { lifecycle, type TickOptions } from './lifecycle.js'
+import { psychology, selfObservation, tired } from './psyche.js'
+export type { Psyche, Rating, Strategy, Controls } from './psyche.js'
 import { memory, type View } from './memory.js'
 export type { Identity, Observation, Note, OwnerScope, Allowance, View }
 
@@ -21,8 +27,11 @@ export interface Options {
   teamNotes?: readonly Note[]
   maxOutput?: number
   learnFromOwner?: boolean
+  timeZone?: string
+  critic?: CriticOptions
 }
 export interface Turn extends View {
+  domain?: string
   user: string
   event: string
 }
@@ -38,20 +47,39 @@ const steps = 3
 
 export function openBeing(
   db: DatabaseSync,
-  { scope, identity, now, allowance, teamNotes, learnFromOwner, maxOutput: reserve = 64 }: Options,
+  {
+    scope,
+    identity,
+    now,
+    allowance,
+    teamNotes,
+    learnFromOwner,
+    critic: criticOptions,
+    timeZone,
+    maxOutput: reserve = 64,
+  }: Options,
 ) {
   if (!Number.isSafeInteger(reserve * steps) || !Number.isSafeInteger(reserve) || reserve < 1)
     throw Error('INVALID_BUDGET')
   const store = initialize(db, scope, identity)
   const lock = { database: db.location() ?? db, key: store.key }
-  const graph = memory(store, teamNotes)
+  const dream = dreaming(db, store.key)
+  const graph = memory(store, teamNotes, dream.edges)
   const recent: { view: string; pairs: { user: string; assistant: string }[] } = {
     view: '',
     pairs: [],
   }
   const account = ledger(db, store.key, allowance)
+  const evaluator = critic(db, store.key, now, criticOptions)
+  let candidate: Candidate | undefined
+  const life = lifecycle(db, store.key, now, timeZone)
+  const mind = psychology(db, store.key, now, steps * reserve, life.inspect)
+  function consolidate() {
+    mind.sleep()
+    dream.consolidate()
+  }
   async function act(
-    { session, audience, user, event }: Turn,
+    { session, audience, user, event, domain = 'general' }: Turn,
     provider: ModelProvider,
     activity: Activity,
     signal?: AbortSignal,
@@ -77,19 +105,27 @@ export function openBeing(
     }
     const individual = digest(store.key)
     const learn = learnFromOwner === true && audience === 'owner' && activity === 'interactive'
+    const started = now()
+    const internal =
+      audience === 'owner' && activity === 'interactive' ? mind.psyche(domain) : undefined
+    const focused = internal !== undefined && tired(internal)
+    const grants = ['memory.read']
+    if (learn) grants.push('memory.remember')
+    if (internal) grants.push('introspect')
+    let observed = 0
     const plugin: Plugin = {
       name: 'being.memory',
-      version: '1',
+      version: '2',
       setup() {
         return {
           contextProviders: [
             {
               name: 'memory',
-              version: '1',
+              version: '2',
               provide: () => [
                 {
                   id: 'directory',
-                  content: JSON.stringify(graph.directory(view, user)),
+                  content: JSON.stringify(graph.directory(view, user, internal?.strategy, focused)),
                   required: true,
                 },
               ],
@@ -98,16 +134,27 @@ export function openBeing(
           toolProviders: [
             {
               name: 'memory',
-              version: '1',
+              version: '2',
               tools: [
                 {
                   name: 'memory.read',
-                  description: 'Look up evidence by ref in the current directory.',
+                  description:
+                    'Look up evidence by ref in the current directory. Tentative associations are hypotheses only.',
                   fields: ['ref'],
                   write: false,
                   approval: false,
                   execute({ ref }) {
-                    return JSON.stringify(graph.recall(view, user, ref!))
+                    const note = graph.recall(
+                      view,
+                      user,
+                      ref!,
+                      internal?.strategy,
+                      (revision) => {
+                        observed = revision
+                      },
+                      focused,
+                    )
+                    return JSON.stringify(note)
                   },
                 },
                 {
@@ -135,6 +182,14 @@ export function openBeing(
                     return 'Saved as a private claim.'
                   },
                 },
+                ...(internal
+                  ? [
+                      selfObservation(() => {
+                        if (stale()) throw Error('STALE_VIEW')
+                        return internal
+                      }),
+                    ]
+                  : []),
               ],
             },
           ],
@@ -160,7 +215,7 @@ export function openBeing(
       provider,
       previous,
       plugins: [plugin],
-      grants: learn ? ['memory.read', 'memory.remember'] : ['memory.read'],
+      grants,
       scope: { tenant: 'local', workspace: individual, principal: individual, session, run: event },
       prompt: {
         identity: {
@@ -171,8 +226,18 @@ export function openBeing(
       },
       limits: { steps, reserve, tokens: steps * reserve, context: 24576 },
     })
-    if (!account.reserve(event, activity, steps * reserve))
+    if (
+      !account.reserve(event, activity, steps * reserve, () => {
+        if (internal) {
+          life.contact(event, started)
+          mind.begin(event, domain, internal)
+        }
+      })
+    )
       return { status: 'deferred', reason: 'budget' } as const
+    // Only consecutive deliveries in the same authorized view can be related.
+    const prior = previous.length ? candidate : undefined
+    candidate = undefined
     active.add(lock)
     const stop = () => run.cancel()
     signal?.addEventListener('abort', stop, { once: true })
@@ -190,10 +255,27 @@ export function openBeing(
         const review = allow ? run.approve : run.deny
         state = await review('tool-' + state.step, action)
       }
-      if (outstanding) return { status: 'unsettled', event } as const
-      account.settle(event, usage)
-      if (stale()) return { status: 'invalidated', usage } as const
+      const finished = now()
+      const outdated = stale()
+      if (outstanding) {
+        if (internal) mind.finish(event, 'interrupted', observed, finished)
+        return { status: 'unsettled', event } as const
+      }
+      account.settle(event, usage, () => {
+        if (internal)
+          mind.finish(
+            event,
+            !outdated && state.status === 'completed' ? 'delivered' : 'stopped',
+            observed,
+            finished,
+          )
+      })
+      if (outdated) return { status: 'invalidated', usage } as const
       if (activity === 'interactive' && state.status === 'completed') {
+        candidate = internal
+          ? { event, domain, request: user, answer: state.output, strategy: internal.strategy }
+          : undefined
+        if (candidate) evaluator.consider(candidate, prior, provider, () => !stale())
         recent.view = windowKey()
         recent.pairs = [...previous, { user, assistant: state.output }].slice(-4)
       }
@@ -203,7 +285,25 @@ export function openBeing(
       signal?.removeEventListener('abort', stop)
     }
   }
+  function requireIdle() {
+    for (const item of active)
+      if (item.database === lock.database && item.key === lock.key) throw Error('RUN_ACTIVE')
+  }
   return {
+    life: life.life,
+    start: (options: TickOptions, notify: (notice: 'check-in') => void) =>
+      life.run(consolidate, options, notify),
+    stop: life.stop,
+    tick: (options?: TickOptions) => life.tick(consolidate, options),
+    criticStatus: () => evaluator.status(),
+    drain: evaluator.drain,
+    psyche: mind.psyche,
+    decision: mind.decision,
+    feedback: mind.feedback,
+    sleep() {
+      requireIdle()
+      life.sleep(consolidate)
+    },
     profile: store.profile,
     grantTeam: store.grant,
     record: (input: Observation) => store.record(input, now()),
@@ -211,9 +311,13 @@ export function openBeing(
     ...graph,
     balance: account.balance,
     fund: account.fund,
+    holds: account.holds,
+    hold(event: string) {
+      requireIdle()
+      account.hold(event)
+    },
     reconcile(event: string, used: number) {
-      for (const item of active)
-        if (item.database === lock.database && item.key === lock.key) throw Error('RUN_ACTIVE')
+      requireIdle()
       account.settle(event, used)
     },
     send: (turn: Turn, provider: ModelProvider, signal?: AbortSignal) =>
@@ -231,3 +335,11 @@ export function openBeing(
       ),
   }
 }
+
+export {
+  createBeingSession,
+  extractMemory,
+  type HostedObservation,
+  type BeingJournal,
+} from './hosted.js'
+export type { FridayOptions, Body, BodyRequest, BodyStatus } from 'fridai-sdk'

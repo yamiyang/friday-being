@@ -1,0 +1,106 @@
+# Friday Being CLI
+
+[Friday Being](../README.md) / [Personal host](host.md) / CLI
+
+## Start a conversation
+
+Use Node.js 22.23.2 and pnpm 11.20.0. From a clean checkout, run the following commands.
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm start
+```
+
+Friday Being reads the provider from `~/.friday/config.json` and the secret from the environment variable named by `provider.apiKeyEnv`. If you already use Friday Agent, open the same configured terminal. Without a profile, set `FRIDAY_BASE_URL`, `FRIDAY_MODEL` and `FRIDAY_API_KEY` in your shell. Supply the API root including its version prefix. Use a model that supports OpenAI-compatible tool calls.
+
+On macOS, a [Keychain reference](host.md#macos-keychain) lets the CLI use a saved credential even when launched outside your interactive shell. An explicit environment key takes precedence.
+
+At `You >`, type a message and press Enter. Node.js may print a SQLite experimental warning before the welcome message. The first message contacts the configured gateway and can incur charges. Type `/exit` to quit without sending another request.
+
+The [personal host](host.md) allows the model to save private claims. It sends memory labels and requested evidence to the configured provider. In private chat the model can request a brief impression of how it feels through a read-only tool. SQLite stores private data in plaintext under `~/.friday/being/memory.sqlite`. A fresh installation contains no seeded memories.
+
+## Let Friday rest between conversations
+
+An individual starts dormant. The first admitted private message wakes it. Open a second terminal and run `friday-being start` to keep a local clock running while chat is closed. You can inspect the same individual from either terminal.
+
+```sh
+friday-being life
+friday-being tick
+friday-being stop
+```
+
+`life` reads the state. `tick` runs one scheduling check. `stop` asks the foreground clock to exit within one minute. Ctrl+C stops it immediately. Installation starts no services. Use the same `FRIDAY_BEING_NAME` and time zone in both terminals.
+
+Rest initially starts at 03:00 in the system time zone. Override it with `FRIDAY_BEING_TIMEZONE=Asia/Shanghai`. After five active days, the clock looks for a quieter window. Rest links related private memory labels, consolidates feedback and reduces fatigue. A message wakes Friday immediately. A full rest adds a temporary lift in pleasure. Scheduling and consolidation use no model tokens.
+
+Local check-ins are optional. Run `FRIDAY_BEING_CHECKINS=1 friday-being start` only when this terminal is available to receive them. After a sustained break in a learned routine, Friday can print one invitation to resume the conversation. The CLI sends nothing to external services. See [the local lifecycle](lifecycle.md#local-lifecycle-in-04) for timing and privacy limits.
+
+## Automatic reviews
+
+Friday Being can learn from a correction without a rating command. The personal CLI enables a separate Critic request for selected private exchanges. It uses the configured model and endpoint by default. The Critic receives short excerpts of the request, answer and applicable follow-up. Reviews can incur additional provider charges. A reply appears without waiting for the review.
+
+Each individual has a separate daily allowance of 8,192 input and output tokens, up to eight attempts per UTC day and 256 output tokens per attempt. The local estimate cannot guarantee a provider billing ceiling. Use `/critic` during chat or `friday-being critic` in your shell to check usage. The [Critic policy](psyche.md#automatic-reviews) explains when a review can change behavior.
+
+```sh
+FRIDAY_BEING_CRITIC_TOKENS=0 friday-being
+FRIDAY_BEING_CRITIC_TOKENS=4096 FRIDAY_BEING_CRITIC_MODEL=small-judge friday-being
+```
+
+The first command disables reviews for this launch. For the second, replace `small-judge` with a model available at your configured endpoint.
+
+## See what changed
+
+Ask Friday how it is doing. During a private conversation, the model can call `introspect()` and receive a short impression such as “Calm and steady. Well rested.” The system message lists the tool name. Internal scores, reward rules and the current strategy stay out of the acting model’s instructions. Tool use depends on the model. Reading the impression is local. The model call that follows it uses the normal turn budget.
+
+For an owner’s view, enter `/psyche` to inspect the state for the next turn. A busy conversation can narrow the memory directory. After an interruption, opening a note can surface other records with the same label and a different evidence status. These [changes in attention](psyche.md#self-observation-and-attention-in-05) apply even when the model never asks about its state.
+
+| Local chat command                  | What it does                                                                                        |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `/life`                             | Inspect sleep, the current routine and contact expectations.                                        |
+| `/critic`                           | Show today’s review attempts, accepted assessments and token use.                                   |
+| `/psyche`                           | Show the state that would guide the next private turn.                                              |
+| `/feedback good` or `/feedback bad` | Rate the strategy used for the last delivered reply. Repeat with the opposite rating to correct it. |
+| `/feedback clear`                   | Withdraw the last reply's rating and recompute its contribution.                                    |
+| `/sleep`                            | Consolidate repeated feedback across domains and reduce fatigue from recent activity.               |
+
+These commands run locally. No model call is needed. Set `FRIDAY_BEING_DOMAIN` to a stable activity name, such as `editing`, to learn separate preferences for that activity. The default is `general`. [Psyche](psyche.md) describes how evidence affects the next decision.
+
+## Embed Being in a chat service
+
+[Friday Chat](https://github.com/yamiyang/friday-chat) uses `createBeingSession` for personal and gateway conversations. Pass the host’s model, identity, approved tools, callbacks and conversation context. A private journal preserves recent outcomes across sessions. The host can keep transcript encryption, memory controls and approvals in one place.
+
+```ts
+const session = createBeingSession(options, journal)
+const result = await session.send(message, reviewAction, rememberedFacts)
+```
+
+See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and budget contract.
+
+## Install the terminal command
+
+```sh
+pnpm pack:cli
+npm install -g --ignore-scripts ./dist/friday-being-0.6.0.tgz
+friday-being chat
+friday-being run "What do you remember about my preferences?"
+FRIDAY_BEING_NAME=Alice friday-being chat
+```
+
+The archive bundles the V3.1 Agent SDK. Friday is the default individual. Changing `FRIDAY_BEING_NAME` selects a different identity, memory space and allowance.
+
+| Command                             | Purpose                                                                      |
+| ----------------------------------- | ---------------------------------------------------------------------------- |
+| `friday-being critic`               | Show the individual’s daily Critic counters offline                          |
+| `friday-being psyche`               | Inspect the complete state and strategy scores offline                       |
+| `friday-being sleep`                | Consolidate feedback locally and print the resulting state                   |
+| `friday-being status`               | Show available tokens, pending work and held reservations offline            |
+| `friday-being memory`               | Inspect the current directory without loading full records                   |
+| `friday-being fund 8192`            | Add 8,192 output tokens to the local interactive allowance                   |
+| `friday-being hold EVENT`           | Keep a stopped turn’s reserve and unblock the next turn                      |
+| `friday-being reconcile EVENT USED` | Settle an interrupted turn with the event ID and verified total output usage |
+
+Each new CLI individual starts with 65,536 interactive output tokens and zero maintenance allowance. Each turn reserves 6,144 output tokens for up to three calls. This local guard excludes input costs and cannot cap the provider bill. The balance persists across launches. Funding changes only the local limit.
+
+If a request ends without reliable usage, the CLI keeps its full reservation under `held` and lets you send a new message with the remaining balance. It never retries automatically. Once the gateway confirms the total output usage for that turn, use `reconcile` to recover any unused tokens. If a crash or an older CLI left a `pending` event, confirm the original process has stopped before using `hold`.
+
+Run `pnpm controls`, `pnpm test` and `pnpm mutate` to verify a checkout. Automated tests are offline and use synthetic models. See [verification](verification.md).

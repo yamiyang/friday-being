@@ -4,9 +4,22 @@
 
 ## Scope
 
-The CLI runs a local TypeScript library for one trusted user. One process owns a dedicated SQLite database. The host selects the individual, the audience, the destination model and the allowed activities. Do not pass client-supplied scope, grants, receipts or budgets through to these methods. The first milestone has no HTTP listener, background timer or Chat data import.
+The CLI runs a local TypeScript library for one trusted user. The chat terminal and the optional foreground runner share a local SQLite database. Each CLI connection waits up to three seconds for a busy writer. The host selects the individual, the audience, the destination model and the allowed activities. Do not pass client-supplied scope, grants, receipts or budgets through to these methods. The [local clock](lifecycle.md#local-lifecycle-in-04) is opt-in. The host has no HTTP listener or Chat data import.
 
 The runtime depends on the public [Friday Agent SDK](https://github.com/yamiyang/friday) through a pinned local archive. The [CLI](../packages/being/src/cli.ts) uses the SDK's OpenAI-compatible provider, tool dispatch and authorization loop. No local shell or filesystem tools are exposed to the model.
+
+## macOS Keychain
+
+The CLI can look up an existing generic password without exporting it to the shell. For a saved Friday profile, create a private `~/.friday/being/keychain.json` with the following fields. Restrict it to the owner with mode 0600.
+
+| Field       | Value                                                |
+| ----------- | ---------------------------------------------------- |
+| `baseURL`   | Exact trusted API root, including the version prefix |
+| `apiKeyEnv` | The profile's key variable name                      |
+| `service`   | Existing Keychain service name                       |
+| `account`   | Existing Keychain account name                       |
+
+Keep the actual password in Keychain. The CLI tries the environment first. A fallback requires an exact match for both the saved destination and variable name. Local controls such as `status` do not perform a lookup. An unavailable credential stops the request before model dispatch.
 
 ## Open an individual
 
@@ -42,24 +55,44 @@ db.close()
 
 Use a private, writable database path for persistence. The supplied database and its backups are plaintext. The caller owns file permissions, encryption and closing the handle. Opening an empty database initializes schema version 1. The application ID and version reject unrelated or unsupported databases. The first open seeds the identity and the two allowances for each tenant, owner and individual. Later opens preserve the stored values. The default name is Friday.
 
+## Hosted sessions
+
+`createBeingSession(options, journal?)` is the public entry point for Friday Chat. The underlying Agent SDK handles streaming, per-turn budgets and execution. The host supplies its own approved model, tool grants, identity, pinned notes, history and approval function. Each `send(message, review?, facts?)` uses a fixed snapshot of Psyche and a private read-only `introspect` tool. The actor receives recalled facts as untrusted reference data. Fatigue can reduce the number of incidental facts to six while keeping matching facts. A denied action records a stopped turn. Delivery success alone carries no quality rating.
+
+The host owns a `BeingJournal` for exactly one individual. It supplies `now()` in epoch milliseconds, `read()` for chronological observations and `append(row)` to stage a completed outcome. Each observation holds completion time, delivery outcome and chosen strategy. The host should commit observations with the corresponding visible outcome. The projection uses the latest 128 observations. Omitting the journal creates an isolated in-memory session.
+
+The hosted adapter shares the private feeling tool and the Psyche computation with the terminal. It uses the host's existing memory store, context window and spending limits. It starts no CLI worker, scheduled rest, notifications or background Critic calls. The optional `extractMemory` helper runs a single statement with its own instructions, a 256-token output ceiling and no conversation tools. Use `openBeing` for direct control of a personal SQLite graph, lifecycle, separate wallet and Critic.
+
+## Personal state
+
+[The Psyche rules](psyche.md#what-ships-in-02) apply to private interactive turns. `psyche(domain?)` reads the projected state. `decision(event)` reads a versioned plan. `feedback(event, expectedRevision, rating, confidence?)` is a trusted host method. Keep it out of the tool catalog. `sleep()` performs local consolidation while the individual is idle. It does not dispatch the separately metered `maintain` operation.
+
+## Critic configuration
+
+The CLI reuses the compatible provider configuration for [automatic reviews](psyche.md#automatic-reviews). `FRIDAY_BEING_CRITIC_MODEL` selects a model at the same endpoint. `FRIDAY_BEING_CRITIC_TOKENS` sets a nonnegative daily admission limit. Set it to zero to disable the extra requests. Both `status` and `critic` expose counters without reading credentials.
+
+Embedded hosts opt in with `critic: {}` in the options passed to `openBeing`. The default for an opted-in handle is the provider passed to `send`. To supply a separate trusted provider, use `critic: { provider, dailyTokens: 4096, timeoutMs: 5000 }`. The timeout accepts 1 through 60,000 milliseconds. Restrict the provider to a destination approved for private conversation excerpts. Keep configuration under host control. Use `person.criticStatus()` to inspect reservations and `await person.drain()` before closing SQLite. Calling `send` never waits for an assessment.
+
 ## What a turn does
 
 1. Call `send({ event, user, session, audience }, provider, signal?)` with a unique event ID. The SDK accepts a `ModelProvider`. The trusted host must select a permitted destination. A team turn requires a current team grant. Only the public name enters the team identity prompt.
 2. An immediate SQLite transaction reserves the full run allowance before dispatch. One outstanding run per individual is permitted. Duplicate accepted events are rejected. A deferred event may be submitted again.
 3. The memory plugin supplies a required data fragment before each inference. Up to four completed pairs from the current conversation stay in the handle. Switching sessions, audiences, revisions or grant generations prevents reuse of stale pairs. A new handle begins without transcript history.
-4. The model can request `memory.read` with a current reference. When `learnFromOwner` is explicitly enabled, interactive private turns can also request `memory.remember`. The host approves only a bounded, current proposal through Friday Agent. Its source is the SDK operation ID. The new record is a private claim. The next inference sees the new index. No separate extraction model is invoked.
+4. During private interactive turns the model can request `introspect` with no arguments for a [qualitative impression](psyche.md#self-observation-and-attention-in-05). The model can request `memory.read` with a current reference. When `learnFromOwner` is explicitly enabled, interactive private turns can also request `memory.remember`. The host approves only a bounded, current proposal through Friday Agent. Its source is the SDK operation ID. The new record is a private claim. The next inference sees the new index. No separate extraction model is invoked.
 5. The host checks the current view before dispatch and delivery. A changed view can return `invalidated` without the answer. Cancel before dispatch to avoid spending. When usage is unknown, `unsettled` leaves the original reservation in place. A trusted owner may call `reconcile(event, verifiedUsage)` once after checking the charge. Never assume an interrupted call cost zero.
 
 ## Storage and retrieval
 
 - A trusted writer uses `record` with an expected revision, immutable source and unique event ID. A correction uses the same node and source, the last returned revision and a new event. A verified observation needs a proof reference. The caller verifies the proof. The store retains current text and delivery fingerprints. It cannot reconstruct earlier text.
-- An authorized directory contains up to twelve entries, with a slot for shared knowledge when mounted. It reads labels and status from an indexed projection. A case-insensitive label match seeds one weighted association hop with a factor of 0.6. Equal scores prefer recent revisions and then stable keys. Evidence is loaded only on lookup. Large-graph search and semantic matching remain open work.
+- An authorized directory contains up to twelve entries, with a slot for shared knowledge when mounted. It reads labels and status from an indexed projection. A case-insensitive label match seeds one weighted association hop with a factor of 0.6. In the default view equal scores prefer recent revisions and then stable keys. The private actor’s attention can change tie order and selection. Evidence is loaded only on lookup. Large-graph search and semantic matching remain open work.
 - Supply approved records through `teamNotes` and enable access with `grantTeam(true)`. The host verifies provenance. A private association points to the ID of one of those records. No team records ship with the runtime. Publishing remains future work. References include the version, scope, audience, session, policy generation and relevant revisions. Every lookup recomputes the view. Revocation and later regrant never revive the old handles.
 - `forget(id, revision)` removes all notes and links derived from that source and keeps tombstones for the affected IDs and source. Replaying the same source cannot restore it. Forgetting governs subsequent recall. Separate copies in external transcripts, backups, file pages and prior model requests require separate retention controls. A paraphrase from a different source is outside this guarantee.
 
 ## Budget boundaries
 
-Both allowances start at zero unless seeded. The library reserves three times `maxOutput` before a turn. Its default is 64 per call. The CLI sets 2,048 per call and seeds 65,536 interactive output tokens at first open. The compatible adapter counts the full per-call allowance when a successful response omits usage. It refunds the unused portion after valid completion events. `maintain(event, provider)` requests a read-only review against the separate maintenance allowance. It never runs automatically. An unknown charge blocks further work until reconciled. Use `fund(amount)` to add interactive capacity when no event is pending. Balances are per individual. Shared payers, automatic rollover and pricing are outside this implementation.
+Both allowances start at zero unless seeded. The library reserves three times `maxOutput` before a turn. Its default is 64 per call. The CLI sets 2,048 per call and seeds 65,536 interactive output tokens at first open. The compatible adapter counts the full per-call allowance when a successful response omits usage. It refunds the unused portion after valid completion events. `maintain(event, provider)` requests a read-only review against the separate maintenance allowance. It never runs automatically. The library keeps an unresolved event pending by default. A trusted host can call `hold(event)` after execution has stopped. This frees the dispatch slot while preserving the entire debit and the original event ID. The CLI does this automatically when a turn returns `unsettled`. If the process crashed, use `friday-being hold EVENT` only after confirming no worker is still running the turn. Check `holds()` or the `held` list in `friday-being status`. Reconcile each event once with verified usage when the individual is idle. The ledger retains all reserves across restarts.
+
+Use `fund(amount)` to add interactive capacity when no event is pending. Balances are per individual. Shared payers, automatic rollover and pricing are outside this implementation.
 
 ## Why this shape
 

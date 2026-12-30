@@ -152,3 +152,161 @@ test('two connections cannot spend the last block twice and unresolved usage sur
     f.close()
   }
 })
+
+test('different histories change the next identical decision after a cold restart, a correction restores parity', async () => {
+  const f = fixture()
+  try {
+    const db = f.connect()
+    const first = script('answer', 'answer')
+    const turn = { ...view, event: 'first', user: 'same question' }
+    for (const id of ['a', 'b']) {
+      const person = openBeing(db, config(id))
+      person.record(incident)
+      person.record({
+        ...incident,
+        id: 'other',
+        source: 'other',
+        event: 'new',
+        label: 'other',
+        status: 'claim',
+      })
+      await person.send(turn, first.provider)
+      person.feedback('first', 0, id === 'a' ? 'bad' : 'good')
+      person.sleep()
+    }
+    first.verify()
+    db.close()
+    const reopened = f.connect()
+    const later = (id: string) => openBeing(reopened, { ...config(id), now: () => 86400000 })
+    const a = later('a'),
+      b = later('b')
+    expect(a.psyche().emotion).toBe('calm')
+    expect(a.psyche().strategy).toBe('verify')
+    expect(b.psyche().strategy).toBe('direct')
+    const controls = { learning: false, affect: false }
+    expect(a.psyche('general', controls).alternatives).toEqual(
+      b.psyche('general', controls).alternatives,
+    )
+    expect(a.psyche('general', { learning: false }).strategy).toBe('direct')
+    const next = script('reply', 'reply')
+    for (const person of [a, b]) await person.send({ ...turn, event: 'next' }, next.provider)
+    next.verify()
+    expect(directory(next.inputs[0]!)[0]!.label).toBe('upload')
+    expect(directory(next.inputs[1]!)[0]!.label).toBe('other')
+    expect(a.balance()).toEqual(b.balance())
+    a.feedback('first', 1, 'good')
+    expect(a.psyche().strategy).toBe(b.psyche().strategy)
+    expect(a.psyche().preferences).toEqual(b.psyche().preferences)
+  } finally {
+    f.close()
+  }
+})
+
+test('two handles compete for the last Critic reservation without borrowing actor or maintenance tokens', async () => {
+  const fixtureDb = fixture()
+  try {
+    let release!: () => void
+    const waiting = new Promise<void>((r) => {
+      release = r
+    })
+    const critic = script(async () => {
+      await waiting
+      return {
+        kind: 'text',
+        text: JSON.stringify({
+          attribution: 'strategy',
+          progress: 1,
+          social: 1,
+          knowledge: 0,
+          surprise: 0,
+          confidence: 1,
+        }),
+      }
+    })
+    const opts = { ...config('owner'), critic: { provider: critic.provider, dailyTokens: 1600 } }
+    const a = openBeing(fixtureDb.connect(), opts)
+    const b = openBeing(fixtureDb.connect(), opts)
+    const actor = script('one', 'two', 'three', 'four')
+    for (const [i, person] of [a, b].entries()) {
+      await person.send({ ...view, user: 'first', event: 'a' + i }, actor.provider)
+      await person.send({ ...view, user: '谢谢，解决了', event: 'b' + i }, actor.provider)
+    }
+    expect(a.criticStatus().attempts).toBe(1)
+    expect(a.balance()).toEqual({ interactive: 984, maintenance: 0, pending: null })
+    release()
+    await Promise.all([a.drain(), b.drain()])
+    actor.verify()
+    critic.verify()
+    const reopened = openBeing(fixtureDb.connect(), opts)
+    expect(reopened.psyche().preferences.direct).toBe(0.2)
+    expect(reopened.criticStatus()).toMatchObject({ attempts: 1, accepted: 1 })
+  } finally {
+    fixtureDb.close()
+  }
+})
+
+test('a cold replay keeps the local calendar day unique across a repeated hour and a revoked dream', async () => {
+  const f = fixture()
+  try {
+    let at = Date.parse('2026-10-25T00:00:00Z')
+    const options = { ...config('Ada'), now: () => at, timeZone: 'Europe/Berlin' }
+    const writer = f.connect()
+    const a = openBeing(writer, options)
+    const actor = script('ok')
+    await a.send({ ...view, event: 'wake', user: 'wake up' }, actor.provider)
+    const revision = a.record({ ...incident, label: 'database records' })
+    a.record({ ...incident, event: 'two', id: 'two', source: 'separate', label: 'database schema' })
+    expect(a.life().localHour).toBe(2)
+    a.sleep()
+    const spent = a.balance()
+    writer.close()
+    at += 3600000
+    const b = openBeing(f.connect(), options)
+    expect(b.life()).toMatchObject({ phase: 'sleeping', rests: 1, localHour: 2 })
+    expect(b.directory(view, 'database')[0]!.tentative).toHaveLength(1)
+    b.forget('m', revision)
+    at += 3600000
+    expect(b.tick()).toMatchObject({ phase: 'awake', rests: 1, morning: 8 })
+    const c = openBeing(f.connect(), options)
+    expect(c.tick()).toEqual(b.life())
+    expect(c.directory(view, 'database')[0]!.tentative).toEqual([])
+    expect(c.balance()).toEqual(spent)
+    expect(c.criticStatus().attempts).toBe(0)
+    actor.verify()
+  } finally {
+    f.close()
+  }
+})
+
+test('an upgrade preserves an old plan, creates a scoped new decision and never replays raw state into the actor', async () => {
+  const f = fixture()
+  try {
+    const db = f.connect()
+    const a = openBeing(db, config('Self'))
+    const first = script('one')
+    const t = { ...view, event: 'old', user: 'hello' }
+    await a.send(t, first.provider)
+    first.verify()
+    const old = {
+      version: 1,
+      expected: 0,
+      strategy: 'direct',
+      alternatives: a.decision('old')!.alternatives,
+    }
+    db.prepare('UPDATE psyche_v1 SET plan=?').run(JSON.stringify(old))
+    a.feedback('old', 0, 'bad')
+    db.close()
+    const b = openBeing(f.connect(), config('Self'))
+    const m = script(() => ({ kind: 'tool', action: { name: 'introspect', args: {} } }), 'two')
+    await b.send({ ...t, event: 'new' }, m.provider)
+    m.verify()
+    expect(b.decision('old')).toEqual(old)
+    expect(b.decision('new')).toMatchObject({ version: 2, focused: false, strategy: 'verify' })
+    expect(m.inputs[0]!.system).toEqual(first.inputs[0]!.system)
+    expect(m.inputs[1]!.history[0]!.result).toBe('Uneasy. Well rested.')
+    expect(m.inputs[1]!.system).not.toMatch(/Psyche|pleasure|Uneasy/i)
+    expect(b.balance().interactive).toBe(988)
+  } finally {
+    f.close()
+  }
+})

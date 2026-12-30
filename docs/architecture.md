@@ -2,7 +2,11 @@
 
 [Friday Being](../README.md) / Architecture
 
-**Status · The [personal host](host.md) implements the first memory milestone.** This document defines responsibilities and acceptance criteria. The diagrams describe intended behavior. Interface names, storage engines and deployment topology remain open to implementation review.
+**Status · The [personal host](host.md) implements local memory, Psyche, Critic and a per-individual clock.**
+
+The minimal loop has three parts. State projects the current phase, expectations and response strategy from recorded evidence. Memory stores private notes, feedback and scoped history. The loop admits a private turn or checks whether rest or a local notice is due. A [clock tick](lifecycle.md#local-lifecycle-in-04) uses only local operations. The acting model and the Critic still require separate budget checks.
+
+This document defines responsibilities and acceptance criteria. The diagrams describe intended behavior. Interface names, storage engines and deployment topology remain open to implementation review.
 
 ## What persists
 
@@ -43,7 +47,7 @@ flowchart TB
     SDK --> Observation
 ```
 
-The **Brain** is the reasoning role in an Agent run. Being supplies identity, relevant memories and goals. **Psyche** interprets evidence and adjusts attention and preferences. **Memory** stores the individual's history and links to shared knowledge. The **Body** carries out approved actions. Being never reimplements the model loop, tool authorization or sandbox.
+The **Brain** is the reasoning role in an Agent run. Being supplies identity, relevant memories and goals. **Psyche** interprets evidence and adjusts attention and preferences locally. A private actor can request a [qualitative impression](psyche.md#self-observation-and-attention-in-05) through `introspect`. The host keeps state and scoring rules out of the actor’s system message. **Memory** stores the individual's history and links to shared knowledge. The **Body** carries out approved actions. Being never reimplements the model loop, tool authorization or sandbox.
 
 ### What belongs in Friday Agent
 
@@ -92,7 +96,7 @@ Multiple machines can resolve the same versioned capability catalog. Local crede
 
 ## First milestone
 
-Build the smallest experiment that can disprove the design. Use a local private graph, a read-only team fixture, a virtual clock and a scripted Friday Agent adapter. The fixture represents an already approved team rule. Publication and autonomous scheduling come later.
+Build the smallest experiment that can disprove the design. Use a local private graph, a read-only team fixture, a virtual clock and a scripted Friday Agent adapter. The fixture represents an already approved team rule. Publication and distributed scheduling come later.
 
 1. Alice records a missing receipt. Her next turn sees the entry immediately.
 2. A verified result supersedes the uncertainty. Duplicate delivery leaves one update.
@@ -111,4 +115,4 @@ Build the smallest experiment that can disprove the design. Use a local private 
 | 4. [Psyche](psyche.md)                             | Two initially identical individuals acquire different, reversible preferences from different histories.    |
 | 5. [Social activity](lifecycle.md#social-activity) | Peers exchange authorized knowledge within a shared conversation limit and independent owner limits.       |
 
-The personal CLI supports real compatible models. The offline acceptance suite uses scripted responses. A continuous background loop, distributed hosting and a UI remain outside this milestone. The [development standards](development.md) define what counts as evidence for each step.
+The personal CLI supports real compatible models. The offline acceptance suite uses scripted responses. The local runner operates in the foreground. Distributed hosting and a UI remain outside this milestone. The [development standards](development.md) define what counts as evidence for each step.

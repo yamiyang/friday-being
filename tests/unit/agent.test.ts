@@ -30,7 +30,7 @@ test('the acting model sees the identity and index, requests evidence through Fr
   expect(first!.system).not.toContain(note.detail)
   expect(first!.context).not.toContain(note.detail)
   expect(directory(first!)[0]).toMatchObject({ label: 'receipt', status: 'uncertain' })
-  expect(first!.definitions.map((t) => t.name)).toEqual(['memory.read'])
+  expect(first!.definitions.map((t) => t.name)).toEqual(['memory.read', 'introspect'])
   expect(last!.history[0]?.result).toContain(note.detail)
   expect(a.balance().interactive).toBe(992)
   await expect(a.send(turn, m.provider)).rejects.toThrow('DUPLICATE_EVENT')
@@ -228,15 +228,22 @@ test('refuses malformed claims before approval and invalidates proposals based o
 })
 test('a new owner edit at dispatch wins over an already approved proposal', async () => {
   const db = new DatabaseSync(':memory:')
+  let dispatch = false
   const a = openBeing(db, {
     ...options,
     learnFromOwner: true,
     now: () => {
-      openBeing(db, options).record(note)
+      if (dispatch) {
+        dispatch = false
+        openBeing(db, options).record(note)
+      }
       return 1
     },
   })
-  const m = script(() => remember)
+  const m = script(() => {
+    dispatch = true
+    return remember
+  })
   expect(await a.send(turn, m.provider)).toMatchObject({ status: 'invalidated' })
   expect(a.profile().revision).toBe(1)
   m.verify()
@@ -261,6 +268,7 @@ test('a second handle cannot settle an ongoing inference or free its reservation
   const b = openBeing(db, options)
   const m = script(() => {
     expect(() => b.reconcile(turn.event, 0)).toThrow('RUN_ACTIVE')
+    expect(() => b.hold(turn.event)).toThrow('RUN_ACTIVE')
     return { kind: 'text', text: 'ok' }
   })
   expect(await a.send(turn, m.provider)).toMatchObject({ status: 'completed' })

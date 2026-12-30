@@ -4,7 +4,39 @@
 
 A Being can keep a promise after a chat closes. It needs a durable goal, a reason to wake, authority to act and a limit on spending. It can wait indefinitely without holding a worker or making a model request.
 
-## When to wake
+## Local lifecycle in 0.4
+
+Each individual has a clock, a private event history and three observable states.
+
+| State      | Transition                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------ |
+| `dormant`  | The first admitted private interactive turn wakes the individual. A clock tick cannot wake a new individual. |
+| `awake`    | A scheduled or explicit rest can begin when the wallet has no pending run.                                   |
+| `sleeping` | The next admitted private turn interrupts sleep. Otherwise the individual wakes after two elapsed hours.     |
+
+`life()` projects state without dispatching work. `tick()` checks for a due action once. `start(options, notify)` checks immediately and then once per minute until `stop()` changes the individual's persisted stop counter. Wait for the runner to finish before closing its database. A stopped clock skips missed rest windows. A completed rest can still be observed after a restart.
+
+### Schedule
+
+A private turn records its time and a digest of its event ID in the same transaction as its reservation. Team turns, maintenance, repeated requests and deferred requests add no observations. Upgrades start with an empty contact history. Existing memories, feedback and balances remain available.
+
+Use the system time zone or the host's `timeZone` setting. Start at 03:00 local time. Once the last 30 days include five distinct active dates, count each occupied date and hour once. Choose a two-hour window starting at a whole hour from midnight through 06:00. Minimize the total occupied hours plus 0.05 per hour of distance from 03:00.
+
+The first hour of the window must contain an eligible tick at least 30 minutes after the last contact. The local date and a 20-hour minimum interval prevent repeated rest credits across restarts and clock changes. The start of rest commits feedback consolidation and [private associations](memory.md#sleep-and-dreaming) together. Manual `sleep()` can repeat consolidation. Only uninterrupted rest earns a recovery benefit.
+
+### Contact and consent
+
+The host supplies two independent flags to `tick`. Both default to false. `available` attests that the owner could reach the individual through this channel. A missing heartbeat for more than 90 minutes or an explicit false resets the observation window. `allowCheckIn` authorizes a local notice. The CLI sets both only with `FRIDAY_BEING_CHECKINS=1`.
+
+Before five active dates, expectation is zero. Thereafter it is the active date count divided by one plus elapsed days between the first and last sampled contacts, capped at one. After one observed day of silence, disappointment rises over four days, scaled by expectation and a 14-day half-life. This is a heuristic. Availability says nothing about the owner's intentions.
+
+At a score of at least 0.35, an eligible tick between 09:00 inclusive and 20:00 exclusive can return `notice: 'check-in'`. The runner delivers it to the host callback. SQLite records the claim before delivery, once per absence and at most once in seven days per individual. A failed callback can lose the notice. No chat transport, inference or retry occurs. The terminal simply prints a short invitation.
+
+## Extended lifecycle proposal
+
+The remaining sections describe possible distributed execution and budget policies beyond the local runner.
+
+### When to wake
 
 The mailbox receives human messages, authorized peer messages, goal deadlines, selected environment changes, operation results and maintenance requests. Each event carries a unique ID, a destination, a causal origin and a policy scope. Record the original origin across delegation. An incoming message alone grants no tool access.
 
