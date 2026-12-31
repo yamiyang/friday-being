@@ -9,8 +9,13 @@ type Audience = View['audience']
 // Window IDs are never reused. Closing a window erases its text, and a run that
 // still holds the old ID can no longer read or write anything.
 export function transcripts(db: DatabaseSync, space: string) {
+  const cached = new Map<number, { session: string; archive: ContextArchive }>()
   /** Continue a window, or start an empty one if it was opened under other terms. */
   function open(session: string, audience: Audience, view: string) {
+    for (const row of db
+      .prepare('SELECT id FROM window_v1 WHERE space=? AND session=? AND audience=? AND view<>?')
+      .all(space, session, audience, view))
+      cached.delete(Number(row.id))
     db.prepare('DELETE FROM window_v1 WHERE space=? AND session=? AND audience=? AND view<>?').run(
       space,
       session,
@@ -43,7 +48,12 @@ export function transcripts(db: DatabaseSync, space: string) {
       content: row.content,
     }) as ContextBlock
   function archive(window: number): ContextArchive {
-    return {
+    const existing = cached.get(window)
+    if (existing) return existing.archive
+    const session = String(
+      db.prepare('SELECT session FROM window_v1 WHERE id=?').get(window)!.session,
+    )
+    const value: ContextArchive = {
       append({ turn, role, tool, content }) {
         const id = next('message_v1', window)
         db.prepare('INSERT INTO message_v1 VALUES(?,?,?,?,?,?)').run(
@@ -74,6 +84,8 @@ export function transcripts(db: DatabaseSync, space: string) {
       },
       commit({ level, from, to, sources, tools, content }) {
         return atomic(db, () => {
+          if (!db.prepare('SELECT 1 FROM window_v1 WHERE id=?').get(window))
+            throw Error('STALE_WINDOW')
           const id = next('block_v1', window)
           db.prepare('INSERT INTO block_v1 VALUES(?,?,?,?,?,?,?,?,0)').run(
             window,
@@ -91,6 +103,23 @@ export function transcripts(db: DatabaseSync, space: string) {
         })
       },
     }
+    cached.set(window, { session, archive: value })
+    return value
   }
-  return { open, archive, close: (session: string) => closeWindows(db, space, session) }
+  function discard(session?: string) {
+    if (session === undefined) {
+      cached.clear()
+      return
+    }
+    for (const [id, item] of cached) if (item.session === session) cached.delete(id)
+  }
+  return {
+    open,
+    archive,
+    discard,
+    close(session: string) {
+      discard(session)
+      closeWindows(db, space, session)
+    },
+  }
 }

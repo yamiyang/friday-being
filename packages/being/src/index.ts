@@ -2,10 +2,14 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createFriday,
+  PREPARE_AT,
+  prepareCompaction,
   ToolFailure,
+  type Ask,
   type BodyGrant,
   type BodyGrantSet,
   type Action,
+  type HistoryUsage,
   type ModelProvider,
   type RunOptions,
   type Plugin,
@@ -44,6 +48,8 @@ export interface Options {
   steps?: number
   /** Context size in UTF-16 units. Old history is condensed before this fills up. */
   context?: number
+  /** Prepare summaries between turns before the context fills. Defaults to true. */
+  backgroundCompaction?: boolean
   /** Wall-clock limit for one turn, including reviews. The Agent SDK defaults to 999 minutes. */
   turnTimeoutMs?: number
   learnFromOwner?: boolean
@@ -105,6 +111,7 @@ export function openBeing(
     maxOutput: reserve = 64,
     steps = DEFAULT_STEPS,
     context = 24576,
+    backgroundCompaction = true,
     turnTimeoutMs,
   }: Options,
 ) {
@@ -125,6 +132,79 @@ export function openBeing(
   const dream = dreaming(db, store.key)
   const graph = memory(store, teamNotes, dream.edges)
   const windows = transcripts(db, store.key)
+  type Preparation = { session: string; abort: AbortController; promise: Promise<void> }
+  const preparations = new Map<number, Preparation>()
+  function cancelPreparations() {
+    for (const task of preparations.values()) task.abort.abort(Error('CANCELLED'))
+  }
+  async function drainPreparations() {
+    cancelPreparations()
+    await Promise.allSettled([...preparations.values()].map((task) => task.promise))
+  }
+  function backgroundAsk(provider: ModelProvider, signal: AbortSignal): Ask {
+    return async (system, user, budget) => {
+      const maxOutput = Math.min(Math.max(reserve, budget * 2), account.balance().interactive)
+      if (maxOutput < budget) return undefined
+      const event = 'compaction:' + randomUUID()
+      account.claim(event, 'interactive', maxOutput)
+      let usage = maxOutput
+      let text: string | undefined
+      try {
+        const request: Parameters<ModelProvider['generate']>[0] = {
+          id: event + '/compaction',
+          purpose: 'compaction',
+          system,
+          user,
+          maxOutput,
+          tools: [],
+          definitions: [],
+          history: [],
+          prompt: '',
+        }
+        for await (const e of provider.generate(request, { signal })) {
+          signal.throwIfAborted()
+          if (e.type === 'error') break
+          if (e.type !== 'completed') continue
+          if (Number.isSafeInteger(e.usage) && e.usage >= 0 && e.usage <= maxOutput) usage = e.usage
+          if (e.reply.kind === 'text') text = e.reply.text.trim() || undefined
+          break
+        }
+      } catch {
+        // A failed or cancelled summary is charged in full, like any unreported model cost.
+      }
+      account.refund(event, usage)
+      return text
+    }
+  }
+  function schedulePreparation(
+    window: number,
+    session: string,
+    provider: ModelProvider,
+    usage: HistoryUsage,
+  ) {
+    if (!backgroundCompaction || preparations.has(window)) return
+    const abort = new AbortController()
+    const archive = windows.archive(window)
+    const allowed = new Set(usage.allowed)
+    const task: Preparation = { session, abort, promise: Promise.resolve() }
+    const run = async () => {
+      // Let an immediate shutdown cancel before any model call starts.
+      await Promise.resolve()
+      await Promise.resolve()
+      await prepareCompaction({
+        archive,
+        limit: context,
+        allowed: (tool) => allowed.has(tool),
+        room: usage.room,
+        ask: backgroundAsk(provider, abort.signal),
+        signal: abort.signal,
+      })
+    }
+    task.promise = run().finally(() => {
+      preparations.delete(window)
+    })
+    preparations.set(window, task)
+  }
   const account = ledger(db, store.key, allowance)
   const evaluator = critic(db, store.key, now, criticOptions)
   let candidate: (Candidate & { window: number }) | undefined
@@ -180,6 +260,7 @@ export function openBeing(
     const window =
       activity === 'interactive' ? windows.open(session, audience, digest(terms(grant))) : 0
     let outstanding = false
+    let historyUsage: HistoryUsage | undefined
     let usage = 0
     function stale() {
       const current = store.profile()
@@ -319,6 +400,10 @@ export function openBeing(
         outstanding = false
         usage += e.usage
       },
+      onHistory(info) {
+        historyUsage = info
+        if (info.size > info.room * PREPARE_AT) schedulePreparation(window, session, provider, info)
+      },
       provider,
       archive: window ? windows.archive(window) : undefined,
       plugins: [plugin],
@@ -401,6 +486,7 @@ export function openBeing(
       })
       if (internal && internal.fatigue + 0.09 >= 0.6) requestDream()
       if (outdated) return { status: 'invalidated', usage } as const
+      if (window && historyUsage) schedulePreparation(window, session, provider, historyUsage)
       if (activity === 'interactive' && state.status === 'completed') {
         candidate = internal
           ? {
@@ -433,7 +519,7 @@ export function openBeing(
     tick: (options?: TickOptions) => life.tick(consolidate, options),
     criticStatus: () => evaluator.status(),
     async drain() {
-      await Promise.all([evaluator.drain(), background])
+      await Promise.all([evaluator.drain(), background, drainPreparations()])
     },
     psyche: mind.psyche,
     decision: mind.decision,
@@ -443,11 +529,31 @@ export function openBeing(
       life.sleep(consolidate)
     },
     profile: store.profile,
-    grantTeam: store.grant,
-    record: (input: Observation) => store.record(input, now()),
-    forget: store.forget,
+    grantTeam: (enabled: boolean) => {
+      cancelPreparations()
+      windows.discard()
+      store.grant(enabled)
+    },
+    record: (input: Observation) => {
+      const existing = db
+        .prepare('SELECT 1 FROM notes WHERE space=? AND id=?')
+        .get(store.key, input.id)
+      if (existing) {
+        cancelPreparations()
+        windows.discard()
+      }
+      return store.record(input, now())
+    },
+    forget: (id: string, expected: number) => {
+      cancelPreparations()
+      windows.discard()
+      store.forget(id, expected)
+    },
     /** Erase the stored text of one conversation. Learned memories stay. */
-    endSession: windows.close,
+    endSession: (session: string) => {
+      cancelPreparations()
+      windows.close(session)
+    },
     ...graph,
     balance: account.balance,
     fund: account.fund,

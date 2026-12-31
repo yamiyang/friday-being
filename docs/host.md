@@ -43,14 +43,17 @@ A failed `send` returns `{ type: 'error', code, text, retry }`. Show `text` unch
 
 ## Long conversations
 
-Each session and audience has its own stored conversation. Friday Agent [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests to the same turn and decides when the record must go.
+Each session and audience has its own stored conversation. Friday Agent [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests and decides when the record must go.
+
+Being prepares summaries ahead of time. When history passes 60 percent of its room, or after a turn grows the conversation, it condenses older turns and tool results in the background. The next request simply uses the prepared block, without waiting for a summary at the limit. A turn waits for an in-flight preparation or falls back to a blocking summary only when no prepared block is sufficient.
 
 - **Storage** — Messages, tool results and summaries are kept as plaintext in the personal SQLite store with mode 0600, beside the memories. Nothing is removed by condensing.
+- **Background preparation** — One preparation runs for a conversation at a time. Its allowance is prepaid from the interactive wallet without occupying the next turn, refunded for unused output and charged in full when the result is unknown. It is skipped when the remaining allowance cannot cover its budget. It stores nothing when the model fails or is cancelled; closing, ending the session, retracting a source or changing access cancels it. Set `backgroundCompaction: false` on `openBeing` to use only the blocking path.
 - **Stopped turns** — A turn that fails, is declined or is cancelled stays in the conversation with its request, its tool calls and the reason it stopped, so the owner can simply write “continue”.
 - **Retraction** — Forgetting a source, correcting a memory or changing team access erases every stored conversation of that individual in the same transaction. A summary could otherwise repeat the withdrawn text. A turn still in progress is invalidated. Learning a new fact keeps all conversations.
 - **Ending one** — Call `person.endSession(session)` or `connection.endSession(session)` when the owner deletes a conversation. Learned memories stay. The terminal cannot resume a conversation, so it ends its own on exit.
 - **Size** — `context` sets the space in UTF-16 units. `openBeing` defaults to 24,576. The personal host uses 96,000. Set `FRIDAY_BEING_CONTEXT` lower for a model with a small window.
-- **Display** — While a summary is written, the agent says so in a `system` event. The summary itself is never emitted. A message that cannot fit returns `CONTEXT_LIMIT`.
+- **Display** — While a blocking summary is written inside a turn, the agent says so in a `system` event; background preparation is silent. The summary itself is never emitted. A message that cannot fit returns `CONTEXT_LIMIT`.
 
 ## macOS Keychain
 

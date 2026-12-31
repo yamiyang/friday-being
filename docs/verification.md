@@ -2,7 +2,7 @@
 
 [Friday Being](../README.md) / Verification
 
-Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Friday Agent SDK. All model responses are synthetic. The unit gate covers the thirteen executable TypeScript sources under `packages/being/src`. The SDK, development scripts, examples and independent checks are outside these counters.
+Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Friday Agent SDK. All model responses are synthetic. The unit gate covers the seventeen executable TypeScript sources under `packages/being/src`. The SDK, development scripts, examples and independent checks are outside these counters.
 
 ## Test-first record
 
@@ -45,28 +45,29 @@ Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Frid
 
 All four counters are fully covered in each file. The following are raw covered and total counts.
 
-| Source       | Statements | Branches | Functions |     Lines |
-| ------------ | ---------: | -------: | --------: | --------: |
-| cli.ts       |    199/199 |  158/158 |     17/17 |   179/179 |
-| client.ts    |    147/147 |    71/71 |     33/33 |   132/132 |
-| critic.ts    |      75/75 |    78/78 |     17/17 |     66/66 |
-| dream.ts     |      34/34 |      8/8 |       9/9 |     26/26 |
-| graph.ts     |      23/23 |    14/14 |       7/7 |     17/17 |
-| hosted.ts    |      33/33 |    22/22 |     14/14 |     29/29 |
-| index.ts     |    163/163 |  129/129 |     38/38 |   139/139 |
-| ledger.ts    |      45/45 |    42/42 |     12/12 |     39/39 |
-| lifecycle.ts |      79/79 |    49/49 |     17/17 |     66/66 |
-| memory.ts    |      74/74 |    67/67 |     19/19 |     63/63 |
-| personal.ts  |      12/12 |    12/12 |       7/7 |     12/12 |
-| psyche.ts    |    134/134 |    79/79 |     21/21 |   118/118 |
-| social.ts    |    215/215 |  127/127 |     51/51 |   178/178 |
-| store.ts     |      90/90 |    49/49 |     19/19 |     82/82 |
-| tasks.ts     |      20/20 |      2/2 |     12/12 |     19/19 |
-| web.ts       |      29/29 |    16/16 |       9/9 |     25/25 |
-| Total        |  1372/1372 |  923/923 |   302/302 | 1190/1190 |
+| Source        | Statements |  Branches | Functions |     Lines |
+| ------------- | ---------: | --------: | --------: | --------: |
+| cli.ts        |    205/205 |   162/162 |     18/18 |   184/184 |
+| client.ts     |    182/182 |   104/104 |     39/39 |   161/161 |
+| critic.ts     |      75/75 |     78/78 |     17/17 |     66/66 |
+| dream.ts      |      34/34 |       8/8 |       9/9 |     26/26 |
+| graph.ts      |      23/23 |     14/14 |       7/7 |     17/17 |
+| hosted.ts     |      33/33 |     22/22 |     14/14 |     29/29 |
+| index.ts      |    235/235 |   164/164 |     55/55 |   197/197 |
+| ledger.ts     |      65/65 |     58/58 |     16/16 |     58/58 |
+| lifecycle.ts  |      79/79 |     49/49 |     17/17 |     66/66 |
+| memory.ts     |      74/74 |     67/67 |     19/19 |     63/63 |
+| personal.ts   |      12/12 |     14/14 |       7/7 |     12/12 |
+| psyche.ts     |    134/134 |     79/79 |     21/21 |   118/118 |
+| social.ts     |    213/213 |   129/129 |     48/48 |   177/177 |
+| store.ts      |    100/100 |     55/55 |     21/21 |     89/89 |
+| tasks.ts      |      19/19 |       2/2 |     11/11 |     18/18 |
+| web.ts        |      29/29 |     16/16 |       9/9 |     25/25 |
+| transcript.ts |      43/43 |     16/16 |     14/14 |     40/40 |
+| Total         |  1555/1555 | 1037/1037 |   342/342 | 1346/1346 |
 
 - `pnpm controls` checks empty, incomplete, unimported, omitted and stale coverage, plus a passing control.
-- `pnpm test` builds declarations, checks types and runs  unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
+- `pnpm test` builds declarations, checks types and runs 284 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
 - `pnpm mutate` rejects 77 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation, contact identity, owner consent, channel encryption and turn order.
 - `pnpm pack:cli` installs the archive offline in an isolated directory, runs the actual command with a synthetic streaming gateway and checks memory, interrupted turns, Critic SSE requests and settlement across separate processes.
 

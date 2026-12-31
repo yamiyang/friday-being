@@ -105,7 +105,7 @@ test('a new fact keeps every conversation, while a retraction erases them all at
 
 test('a long conversation is condensed, charged, stored and readable after a restart', async () => {
   const db = new DatabaseSync(':memory:')
-  const config = { ...options, context: 12000 }
+  const config = { ...options, context: 12000, backgroundCompaction: false }
   const m = talker((_, step) =>
     step === 81
       ? { kind: 'tool', action: { name: 'context.recall', args: { ref: 'msg#1-2' } } }
@@ -152,7 +152,7 @@ test('a long conversation is condensed, charged, stored and readable after a res
 
 test('forgetting a source while a summary is being written discards the summary and the turn', async () => {
   const db = new DatabaseSync(':memory:')
-  const person = openBeing(db, { ...options, context: 12000 })
+  const person = openBeing(db, { ...options, context: 12000, backgroundCompaction: false })
   person.record(claim)
   let armed = false
   const m = talker(() => ({ kind: 'text', text: 'z'.repeat(900) }))

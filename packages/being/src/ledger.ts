@@ -98,5 +98,38 @@ export function ledger(
       update('interactive', amount, null)
     })
   }
-  return { balance, reserve, settle, fund, hold, holds }
+  // A prepaid charge deducts from the wallet at once and never occupies the pending slot of a turn.
+  // Until it is settled its row keeps the PREPAID sentinel, so a crash leaves the full charge.
+  const PREPAID = -1
+  function claim(event: string, activity: Activity, amount: number): boolean {
+    text(event)
+    if (
+      (activity !== 'interactive' && activity !== 'maintenance') ||
+      !Number.isSafeInteger(amount) ||
+      amount <= 0
+    )
+      throw Error('INVALID_BUDGET')
+    return atomic(db, () => {
+      if (db.prepare('SELECT 1 FROM runs WHERE space=? AND event=?').get(key, event))
+        throw Error('DUPLICATE_EVENT')
+      const wallet = balance()
+      if (wallet[activity] < amount) return false
+      update(activity, -amount, wallet.pending)
+      db.prepare('INSERT INTO runs VALUES(?,?,?,?,?)').run(key, event, activity, amount, PREPAID)
+      return true
+    })
+  }
+  function refund(event: string, used: number) {
+    text(event)
+    atomic(db, () => {
+      const row = db
+        .prepare('SELECT activity,reserved FROM runs WHERE space=? AND event=? AND charged=?')
+        .get(key, event, PREPAID) as { activity: string; reserved: number } | undefined
+      if (!row || !Number.isSafeInteger(used) || used < 0 || used > Number(row.reserved))
+        throw Error('INVALID_SETTLEMENT')
+      db.prepare('UPDATE runs SET charged=? WHERE space=? AND event=?').run(used, key, event)
+      update(row.activity as Activity, Number(row.reserved) - used, balance().pending)
+    })
+  }
+  return { balance, reserve, settle, fund, hold, holds, claim, refund }
 }

@@ -575,23 +575,52 @@ test('a long run of real tool results finishes, condensing history without showi
   })
   const events = emit.mock.calls.map(([event]) => event)
   expect(events.filter((e) => e.type === 'result')).toHaveLength(22)
-  // The agent's notice is plain text and follows the result that filled the context.
-  const at = events.findIndex(
-    (e) => e.text === 'This conversation is long. Condensing older content…',
-  )
-  expect(events[at - 1]!.type).toBe('result')
-  expect(events[at]!.type).toBe('system')
-  expect(events[at + 1]).toEqual({ type: 'thinking' })
+  // History was prepared before the hard limit, so no blocking notice appeared.
+  expect(events.some((e) => e.type === 'system')).toBe(false)
   expect(JSON.stringify(events)).not.toContain('SUMMARY TEXT')
-  const last = String(transport.mock.lastCall![1]!.body)
+  const lastMain = () =>
+    String([...transport.mock.calls].reverse().find(([, init]) => !isSummary(init))![1]!.body)
+  const last = lastMain()
   expect(last).toContain('SUMMARY TEXT')
   expect(last.length).toBeLessThan(40000)
   // The next message continues from the condensed record.
   await p.send('one', 'and now?', emit, signal)
-  expect(String(transport.mock.lastCall![1]!.body)).toContain('SUMMARY TEXT')
+  expect(lastMain()).toContain('SUMMARY TEXT')
   p.endSession('one')
   await p.send('one', 'new', emit, signal)
-  expect(String(transport.mock.lastCall![1]!.body)).not.toContain('SUMMARY TEXT')
+  expect(lastMain()).not.toContain('SUMMARY TEXT')
+  await p.drain()
+})
+
+test('shows the agent notice while a blocking summary is needed', async () => {
+  const { home, library, connect, transport } = fixture({
+    FRIDAY_BEING_CRITIC_TOKENS: '0',
+    FRIDAY_BEING_CONTEXT: '24576',
+  })
+  connect()
+  library.bodies.transfer('River', 'private')
+  const sizes = [2697, 900, 6100, 4800, 350, 8000, 1200, 5200, 3100, 90, 7000]
+  sizes.forEach((size, i) => writeFileSync(join(home, i + '.txt'), 'x'.repeat(size)))
+  let calls = 0
+  transport.mockImplementation(async (_, init) => {
+    if (isSummary(init)) return new Response('', { status: 500 })
+    return calls < sizes.length * 2
+      ? toolCall('fs_read', { path: (calls++ % sizes.length) + '.txt' })
+      : answer('finished')
+  })
+  const p = connect()
+  const emit = vi.fn()
+  expect(await p.send('one', 'read everything', emit, signal)).toMatchObject({
+    type: 'done',
+    output: 'finished',
+  })
+  const events = emit.mock.calls.map(([event]) => event)
+  expect(
+    events.some(
+      (e) =>
+        e.type === 'system' && e.text === 'This conversation is long. Condensing older content…',
+    ),
+  ).toBe(true)
   await p.drain()
 })
 
