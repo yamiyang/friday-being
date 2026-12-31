@@ -8,13 +8,14 @@ const scope = { tenant: 'org', owner: 'self', id: 'alice' }
 const turn = { event: 'e', user: 'write', session: 's', audience: 'owner' } as const
 const action = { name: 'fs.write', args: { path: 'package.json', content: '{}' } }
 const write = () => ({ kind: 'tool' as const, action })
-function setup() {
+function setup(extra: { turnTimeoutMs?: number } = {}) {
   const db = new DatabaseSync(':memory:')
   const options = {
     scope,
     now: () => 1,
     allowance: { interactive: 2048, maintenance: 512 },
     steps: 3,
+    ...extra,
   }
   const person = openBeing(db, options)
   const calls: BodyRequest[] = []
@@ -48,7 +49,7 @@ test('no Body at birth, one explicit loan on an owner turn, no carryover to anot
   const review = vi.fn(async () => true)
   const result = await person.send(turn, model.provider, undefined, { grant, review })
   expect(result).toMatchObject({ status: 'completed', output: 'done' })
-  expect(review).toHaveBeenCalledExactlyOnceWith(action)
+  expect(review).toHaveBeenCalledExactlyOnceWith(action, expect.any(AbortSignal))
   expect(calls).toHaveLength(1)
   await person.send({ ...turn, event: 'next' }, model.provider)
   await person.maintain('sleep', model.provider)
@@ -151,5 +152,27 @@ test('cancelling during review stops the write and settles usage', async () => {
   expect(person.balance().pending).toBeNull()
   expect(calls).toHaveLength(0)
   m.verify()
+  db.close()
+})
+test('the time limit ends a review that ignores it and runs nothing', async () => {
+  const { person, body, db, calls } = setup({ turnTimeoutMs: 20 })
+  const grant = createBodyAuthority(body, {
+    tenant: 'org',
+    principal: 'host',
+    session: 'x',
+    workspace: 'desk',
+  }).issue({
+    relationship: 'shared',
+    principal: person.principal,
+    session: 's',
+    capabilities: ['fs.write'],
+  })
+  const m = script(write)
+  const review = vi.fn((_: unknown, _over: AbortSignal) => new Promise<boolean>(() => {}))
+  const result = await person.send(turn, m.provider, undefined, { grant, review })
+  expect(result.status).toBe('cancelled')
+  expect(review.mock.calls[0]![1].aborted).toBe(true)
+  expect(person.balance().pending).toBeNull()
+  expect(calls).toHaveLength(0)
   db.close()
 })

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openBeing } from '../../packages/being/src/index.js'
 import { personalBodies } from '../../packages/being/src/personal.js'
-import { test, expect, vi, afterEach } from 'vitest'
+import { test, expect, vi, afterEach, onTestFinished } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -220,7 +220,8 @@ test('low funds halt chat before the request and invalid tool arguments never be
   expect(result.output).toContain('fund')
   expect(result.code).toBe(1)
   expect(transport).toHaveBeenCalledTimes(302)
-})
+  // Opens the database 300 times, which a busy machine cannot do in five seconds.
+}, 30000)
 test('a blank settlement cannot release a pending reservation', async () => {
   const { run, transport } = session()
   transport.mockResolvedValueOnce(new Response('', { status: 503 }))
@@ -644,6 +645,40 @@ test.each(['yes', 'no', 'EOF'])('interactive shared review: %s', async (answer) 
   expect(code).toBe(answer === 'yes' ? 0 : 1)
   if (answer === 'yes') expect(readFileSync(join(home, 'package.json'), 'utf8')).toBe('test')
   else expect(() => statSync(join(home, 'package.json'))).toThrow()
+})
+test.each(['chat', 'run'])('an unanswered review ends %s at the time limit', async (command) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => void vi.useRealTimers())
+  const { home, transport } = session()
+  transport.mockResolvedValueOnce(writeFileCall('package.json'))
+  const input = new PassThrough()
+  let output = ''
+  const stdout = new Writable({
+    write(data, _, done) {
+      output += data
+      if (String(data).includes('[y/N]'))
+        setImmediate(() => void vi.advanceTimersByTimeAsync(999 * 60000))
+      if (String(data).includes('Time limit')) setImmediate(() => input.write('/exit\n'))
+      done()
+    },
+  })
+  if (command === 'chat') setImmediate(() => input.write('save\n'))
+  const code = await main(command === 'chat' ? ['chat'] : ['run', 'save'], {
+    home,
+    cwd: home,
+    interactive: true,
+    env,
+    input,
+    output: stdout,
+    now: () => 42,
+    uuid: () => 'task',
+    transport,
+  })
+  // The chat stays open and takes the next line, which is /exit.
+  expect(code).toBe(command === 'chat' ? 0 : 1)
+  expect(output).toContain('Time limit reached. This turn stopped before finishing.')
+  expect(transport).toHaveBeenCalledOnce()
+  expect(() => statSync(join(home, 'package.json'))).toThrow()
 })
 test('body flags are limited to chat and run and cannot contradict each other', async () => {
   const { run, transport } = session()

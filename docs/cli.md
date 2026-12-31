@@ -111,7 +111,7 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ```sh
 pnpm pack:cli
-npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.12.tgz
+npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.13.tgz
 friday-being chat
 friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat

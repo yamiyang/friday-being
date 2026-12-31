@@ -91,6 +91,7 @@ const causes = new Map([
   ['step_limit_reached', 'STEP_LIMIT_REACHED'],
   ['budget_exhausted', 'BUDGET_EXHAUSTED'],
   ['CONTEXT_LIMIT', 'CONTEXT_LIMIT'],
+  ['turn_timeout', 'TURN_TIMEOUT'],
   ['transport_error', 'PROVIDER_NETWORK'],
   ['invalid_response', 'PROVIDER_RESPONSE'],
   ['timeout', 'PROVIDER_TIMEOUT'],
@@ -261,18 +262,20 @@ function connectBeing(
         emit({ type: 'result', id: action, name, result, ...(failed && { failed }) })
       },
     }
-    const review: BodyAccess['review'] = ({ name, args }) =>
+    const review: BodyAccess['review'] = ({ name, args }, over) =>
       new Promise<boolean>((resolve) => {
         const cancel = () => finish(false)
         function finish(allow: boolean) {
-          signal.removeEventListener('abort', cancel)
+          over.removeEventListener('abort', cancel)
           pending = undefined
+          // Without approval the action never runs.
+          if (!allow) open = false
           resolve(allow)
         }
         pending = { session, id: action, finish }
-        signal.addEventListener('abort', cancel, { once: true })
+        over.addEventListener('abort', cancel, { once: true })
         try {
-          signal.throwIfAborted()
+          over.throwIfAborted()
           const local = name === 'sandbox.exec' && (args.body ?? 'local') === 'local'
           const note = localize(
             user,
