@@ -39,6 +39,8 @@ export function openPersonal(
     timeZone: env.FRIDAY_BEING_TIMEZONE,
     maxOutput: 2048,
     steps: 100,
+    // A model with a smaller window needs a smaller value.
+    context: Number(env.FRIDAY_BEING_CONTEXT ?? 96000),
     allowance: { interactive: DEFAULT_INTERACTIVE_ALLOWANCE },
     learnFromOwner: true,
     critic: { provider: reviewer, dailyTokens: Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192) },

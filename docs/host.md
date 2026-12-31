@@ -14,7 +14,7 @@ An individual opened with `openBeing` has no Body by default. For an owner turn 
 
 Private grants are automatic for the owner. Shared grants review sensitive operations. Borrowed grants require an expiry and review each action by default. A review callback receives the proposed action and must resolve to true to permit it. Memory proposals still follow their own validation and learning policy. The host revokes the grant and closes the adapter when done.
 
-The recent conversation window changes with the grant ID. Revocation stops future access and cannot erase delivered replies or saved memories. Team turns reject Body grants. Maintenance, scheduled rest, the Critic and shared relays receive no local grant.
+The conversation window depends on the terms of the loan. The same terms continue it, also after a restart. Different terms or no loan start an empty one and erase the old text. Revocation stops future access and cannot erase delivered replies or saved memories. Team turns reject Body grants. Maintenance, scheduled rest, the Critic and shared relays receive no local grant.
 
 ## Personal client
 
@@ -25,6 +25,16 @@ Call `library.open(identity, provider)` for a connection. Read `connection.tools
 Opening an identity for inspection never grants file access. A new conversation replaces the previous grant. Use `FRIDAY_LOCAL_EXEC=0` to disable commands or `FRIDAY_BEING_BODY=none` to omit the workspace.
 
 `library.bodies` passes through Friday Agent's [transfer interface](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#transfer-bodies-to-an-agent). Call `bodies.list(name)` to read every Body and what one individual may do with it. `bodies.transfer(name, relationship, hours?, body?)` changes one, and the Body defaults to `local`. Agent saves the choice, applies expiry and issues or revokes grants. Being adds only the individual's identity and the host opt-outs. Transfer access only for an explicit choice by the authenticated owner and never expose it to the model. See the [modes](cli.md#change-what-friday-may-do).
+
+## Long conversations
+
+Each session and audience has its own stored conversation. Friday Agent [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests to the same turn and decides when the record must go.
+
+- **Storage** — Messages, tool results and summaries are kept as plaintext in the personal SQLite store with mode 0600, beside the memories. Nothing is removed by condensing.
+- **Retraction** — Forgetting a source, correcting a memory or changing team access erases every stored conversation of that individual in the same transaction. A summary could otherwise repeat the withdrawn text. A turn still in progress is invalidated. Learning a new fact keeps all conversations.
+- **Ending one** — Call `person.endSession(session)` or `connection.endSession(session)` when the owner deletes a conversation. Learned memories stay. The terminal cannot resume a conversation, so it ends its own on exit.
+- **Size** — `context` sets the space in UTF-16 units. `openBeing` defaults to 24,576. The personal host uses 96,000. Set `FRIDAY_BEING_CONTEXT` lower for a model with a small window.
+- **Display** — `connection.send` emits `{ type: 'compacting' }` while a summary is written and repeats it every ten seconds. The summary text is never emitted. A message that cannot fit returns `CONTEXT_LIMIT`.
 
 ## macOS Keychain
 
@@ -99,7 +109,7 @@ Embedded hosts opt in with `critic: {}` in the options passed to `openBeing`. Th
 
 1. Call `send({ event, user, session, audience }, provider, signal?)` with a unique event ID. The SDK accepts a `ModelProvider`. The trusted host must select a permitted destination. A team turn requires a current team grant. Only the public name enters the team identity prompt.
 2. An immediate SQLite transaction reserves the full run allowance before dispatch. One outstanding run per individual is permitted. Duplicate accepted events are rejected. A deferred event may be submitted again.
-3. The memory plugin supplies a required data fragment before each inference. Up to four completed pairs from the current conversation stay in the handle. Switching sessions, audiences, revisions or grant generations prevents reuse of stale pairs. A new handle begins without transcript history.
+3. The memory plugin supplies a required data fragment before each inference. Completed exchanges come from the stored conversation. See [Long conversations](#long-conversations).
 4. During private interactive turns the model can request `introspect` with no arguments for a [qualitative impression](psyche.md#self-observation-and-attention-in-05). Pass the exact entry reference to `memory.read` for evidence. The fragment ID `memory:directory` returns only the currently visible labels and references. Unknown or inaccessible references return the same `UNAVAILABLE` tool error. The actor can change course within its existing budget. Invalid note fields return `INVALID_ARGUMENTS` before any write. The last budgeted model call advertises no more tools so the model can answer. When `learnFromOwner` is explicitly enabled, interactive private turns can also request `memory.remember`. The host checks the current view before granting a proposal and validates its size before recording it. Its source is the SDK operation ID. The new record is a private claim. The next inference sees the new index. No separate extraction model is invoked.
 5. The host checks the current view before dispatch and delivery. A changed view can return `invalidated` without the answer. Cancel before dispatch to avoid spending. When usage is unknown, `unsettled` leaves the original reservation in place. A trusted owner may call `reconcile(event, verifiedUsage)` once after checking the charge. Never assume an interrupted call cost zero.
 

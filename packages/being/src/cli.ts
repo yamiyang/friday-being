@@ -131,6 +131,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
   let release: (() => Promise<void>) | undefined
   let db: DatabaseSync | undefined
   let drain: (() => Promise<void>) | undefined
+  let end: (() => void) | undefined
   let error = 'Cannot open the personal SQLite store.'
   try {
     const name = host.env.FRIDAY_BEING_NAME ?? 'Friday'
@@ -183,6 +184,8 @@ export async function main(argv: string[], host: Host): Promise<number> {
       return 0
     }
     const view = { session: host.uuid(), audience: 'owner' as const }
+    // This terminal cannot resume a conversation, so its transcript ends here.
+    end = () => person.endSession(view.session)
     if (command === 'memory') {
       print(JSON.stringify(person.directory(view, '')))
       return 0
@@ -275,6 +278,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
         denied: 'Action denied. This turn has stopped.',
         step_limit_reached: 'Step limit reached. This turn stopped before finishing.',
         budget_exhausted: 'Output token budget exhausted. Use status or fund AMOUNT.',
+        CONTEXT_LIMIT: 'The message does not fit in the context. Shorten it or start again.',
       }
       if (result.status === 'failed' && Object.hasOwn(stopped, result.output)) {
         print(stopped[result.output]!)
@@ -401,6 +405,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
   } finally {
     await release?.()
     await drain?.()
+    end?.()
     db?.close()
   }
 }

@@ -455,8 +455,14 @@ test('Being defaults to one hundred steps through the public Agent limits', asyn
     allowance: { interactive: 6400 },
   })
   let calls = 0
+  let notes = 0
   const result = await a.send(turn, {
-    async *generate() {
+    async *generate(input) {
+      if (input.purpose) {
+        notes++
+        yield { type: 'completed', usage: 1, reply: { kind: 'text', text: 'note' } }
+        return
+      }
       calls++
       yield {
         type: 'completed',
@@ -465,7 +471,13 @@ test('Being defaults to one hundred steps through the public Agent limits', asyn
       }
     },
   })
-  expect(result).toMatchObject({ status: 'failed', output: 'step_limit_reached', usage: 100 })
+  // Condensing a full context is charged but is not one of the hundred steps.
+  expect(notes).toBeGreaterThan(0)
+  expect(result).toMatchObject({
+    status: 'failed',
+    output: 'step_limit_reached',
+    usage: 100 + notes,
+  })
   expect(calls).toBe(100)
   db.close()
 }, 15000)

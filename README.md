@@ -34,7 +34,7 @@ pnpm start
 
 Type `/psyche` to inspect the next turn, `/critic` to see review costs, or `/exit` to quit. [Install the global command](docs/cli.md#install-the-terminal-command) to run `friday-being start` in another terminal for scheduled rest.
 
-> **Privacy and cost.** The CLI stores local memory in plaintext SQLite. Your provider can receive recalled evidence and excerpts for automatic reviews. The Critic has a separate daily budget. Set `FRIDAY_BEING_CRITIC_TOKENS=0` to disable it. [Budget controls](docs/host.md#budget-boundaries)
+> **Privacy and cost.** Local memory and [conversations](docs/host.md#long-conversations), including file contents and command output the agent has read, are stored in plaintext SQLite readable only by your account. Your provider can receive recalled evidence and excerpts for automatic reviews. The Critic has a separate daily budget. Set `FRIDAY_BEING_CRITIC_TOKENS=0` to disable it. [Budget controls](docs/host.md#budget-boundaries)
 
 ## The Friday ecosystem
 

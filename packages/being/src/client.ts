@@ -27,6 +27,8 @@ export interface Provider {
 }
 export type Event =
   | { type: 'thinking' }
+  /** Old history is being condensed. Repeats while the request is open. */
+  | { type: 'compacting' }
   | { type: 'text' | 'reasoning'; text: string }
   | { type: 'tool' | 'approval'; name: string; id: string; args: Record<string, string> }
   | { type: 'result'; name: string; id: string; result: string; failed?: true }
@@ -163,42 +165,62 @@ function connectBeing(
     let steps = 0,
       action = '',
       code = 'RUN_FAILED'
-    const visible: ModelProvider = {
-      async *generate(input, request) {
-        const prior = input.history.at(-1)
-        if (prior)
-          emit({
-            type: 'result',
-            id: action,
-            name: prior.action.name,
-            result: prior.result,
-            ...(prior.failed && { failed: true as const }),
-          })
-        steps++
-        emit({ type: 'thinking' })
-        for await (const event of provider.generate(input, request)) {
-          if (event.type === 'reasoning.delta') emit({ type: 'reasoning', text: event.text })
-          if (event.type === 'text.delta' && event.text !== '')
-            emit({ type: 'text', text: event.text })
-          if (event.type === 'error')
-            code =
-              providerErrors.get(event.code) ??
-              (event.code.startsWith('http_5') ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST')
-          if (event.type === 'completed' && event.reply.kind === 'tool') {
-            const { name, args } = event.reply.action
-            action = randomUUID()
-            emit({
-              type: 'tool',
-              name,
-              args: Object.fromEntries(
-                Object.entries(args).filter(([, value]) => typeof value === 'string'),
-              ),
-              id: action,
-            })
-          }
-          yield event
+    // Summary text belongs to the engine. The host only learns that work continues,
+    // often enough that a silent provider is not mistaken for a stalled stream.
+    async function* condense(events: ReturnType<ModelProvider['generate']>) {
+      const beat = () => {
+        try {
+          emit({ type: 'compacting' })
+        } catch {
+          clearInterval(timer)
         }
-      },
+      }
+      const timer = setInterval(beat, 10000)
+      beat()
+      try {
+        yield* events
+      } finally {
+        clearInterval(timer)
+      }
+    }
+    const visible: ModelProvider = {
+      generate: (input, request) =>
+        input.purpose ? condense(provider.generate(input, request)) : show(input, request),
+    }
+    async function* show(...[input, request]: Parameters<ModelProvider['generate']>) {
+      const prior = input.history.at(-1)
+      if (prior)
+        emit({
+          type: 'result',
+          id: action,
+          name: prior.action.name,
+          result: prior.result,
+          ...(prior.failed && { failed: true as const }),
+        })
+      steps++
+      emit({ type: 'thinking' })
+      for await (const event of provider.generate(input, request)) {
+        if (event.type === 'reasoning.delta') emit({ type: 'reasoning', text: event.text })
+        if (event.type === 'text.delta' && event.text !== '')
+          emit({ type: 'text', text: event.text })
+        if (event.type === 'error')
+          code =
+            providerErrors.get(event.code) ??
+            (event.code.startsWith('http_5') ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST')
+        if (event.type === 'completed' && event.reply.kind === 'tool') {
+          const { name, args } = event.reply.action
+          action = randomUUID()
+          emit({
+            type: 'tool',
+            name,
+            args: Object.fromEntries(
+              Object.entries(args).filter(([, value]) => typeof value === 'string'),
+            ),
+            id: action,
+          })
+        }
+        yield event
+      }
     }
     const review: BodyAccess['review'] = ({ name, args }) =>
       new Promise<boolean>((resolve) => {
@@ -238,6 +260,7 @@ function connectBeing(
             denied: 'DENIED',
             step_limit_reached: 'STEP_LIMIT_REACHED',
             budget_exhausted: 'BUDGET_EXHAUSTED',
+            CONTEXT_LIMIT: 'CONTEXT_LIMIT',
           }[result.output]
         : undefined
     return {
@@ -252,6 +275,7 @@ function connectBeing(
     approve,
     send,
     inspect,
+    endSession: person.endSession,
     drain: async () => {
       const released = person.release()
       resources.delete(person.release)

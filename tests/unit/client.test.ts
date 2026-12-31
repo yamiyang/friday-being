@@ -523,3 +523,113 @@ test('opening without a body offers no workspace tools and records no transfer',
   expect(person.lent()).toBeUndefined()
   expect(existsSync(join(home, '.friday'))).toBe(false)
 })
+
+const toolCall = (name: string, args: object) =>
+  Response.json({
+    choices: [
+      {
+        finish_reason: 'tool_calls',
+        message: {
+          tool_calls: [
+            {
+              id: crypto.randomUUID(),
+              type: 'function',
+              function: { name, arguments: JSON.stringify(args) },
+            },
+          ],
+        },
+      },
+    ],
+    usage: { completion_tokens: 1, prompt_tokens: 4 },
+  })
+const isSummary = (init?: RequestInit) => String(init!.body).includes('Write a handover note')
+
+test('a long run of real tool results finishes, condensing history without showing the summary', async () => {
+  const { home, library, connect, transport } = fixture({
+    FRIDAY_BEING_CRITIC_TOKENS: '0',
+    FRIDAY_BEING_CONTEXT: '24576',
+  })
+  connect()
+  library.bodies.transfer('River', 'private')
+  // The size pattern of a task that used to stop with a generic failure.
+  const sizes = [2697, 900, 6100, 4800, 350, 8000, 1200, 5200, 3100, 90, 7000]
+  sizes.forEach((size, i) => writeFileSync(join(home, i + '.txt'), 'x'.repeat(size)))
+  let calls = 0
+  transport.mockImplementation(async (_, init) => {
+    if (isSummary(init)) return answer('SUMMARY TEXT')
+    return calls < 22
+      ? toolCall('fs_read', { path: (calls++ % sizes.length) + '.txt' })
+      : answer('finished')
+  })
+  const p = connect()
+  const emit = vi.fn()
+  expect(await p.send('one', 'read everything', emit, signal)).toMatchObject({
+    type: 'done',
+    output: 'finished',
+    steps: 23,
+  })
+  const events = emit.mock.calls.map(([event]) => event)
+  expect(events.filter((e) => e.type === 'result')).toHaveLength(22)
+  expect(events.some((e) => e.type === 'compacting')).toBe(true)
+  expect(JSON.stringify(events)).not.toContain('SUMMARY TEXT')
+  const last = String(transport.mock.lastCall![1]!.body)
+  expect(last).toContain('SUMMARY TEXT')
+  expect(last.length).toBeLessThan(40000)
+  // The next message continues from the condensed record.
+  await p.send('one', 'and now?', emit, signal)
+  expect(String(transport.mock.lastCall![1]!.body)).toContain('SUMMARY TEXT')
+  p.endSession('one')
+  await p.send('one', 'new', emit, signal)
+  expect(String(transport.mock.lastCall![1]!.body)).not.toContain('SUMMARY TEXT')
+  await p.drain()
+})
+
+test('a slow summary keeps reporting, and stops once the listener has gone', async () => {
+  vi.useFakeTimers()
+  try {
+    const { connect, transport } = fixture({
+      FRIDAY_BEING_CRITIC_TOKENS: '0',
+      FRIDAY_BEING_CONTEXT: '9000',
+    })
+    let open = () => {}
+    transport.mockImplementation((_, init) =>
+      isSummary(init)
+        ? new Promise((resolve) => (open = () => resolve(answer('note'))))
+        : Promise.resolve(answer('z'.repeat(1200))),
+    )
+    const p = connect()
+    const beats = vi.fn()
+    let gone = false
+    const emit = (event: { type: string }) => {
+      if (event.type !== 'compacting') return
+      if (gone) throw Error('closed')
+      beats()
+    }
+    let turn = p.send('one', 'q'.repeat(1200), emit, signal)
+    while (!beats.mock.calls.length) {
+      const done = await Promise.race([
+        turn.then(() => true),
+        vi.waitFor(() => expect(beats).toHaveBeenCalled()).then(() => false),
+      ])
+      if (done) turn = p.send('one', 'q'.repeat(1200), emit, signal)
+    }
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(beats).toHaveBeenCalledTimes(4)
+    gone = true
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(vi.getTimerCount()).toBe(0)
+    open()
+    expect(await turn).toMatchObject({ type: 'done' })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a message that cannot fit is reported as a full context', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CONTEXT: '4000' })
+  expect(await connect().send('one', 'q'.repeat(4000), vi.fn(), signal)).toEqual({
+    type: 'error',
+    code: 'CONTEXT_LIMIT',
+  })
+  expect(transport).not.toHaveBeenCalled()
+})

@@ -10,7 +10,7 @@ Personal experience and domain knowledge use one graph. A knowledge base is a re
 
 | In the model context | Purpose                                          | How it arrives                                       |
 | -------------------- | ------------------------------------------------ | ---------------------------------------------------- |
-| Recent conversation  | Follow the current exchange                      | Bounded selection of recent turns                    |
+| Recent conversation  | Follow the current exchange                      | Recent turns, with older ones condensed in levels    |
 | Long-term index      | Recognize topics and connections worth exploring | Automatically included for every memory-enabled turn |
 | Recalled details     | Check a specific claim or source                 | Selected evidence after a permitted lookup           |
 
