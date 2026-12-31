@@ -58,8 +58,8 @@ test('introspection returns only a qualitative impression on demand and costs ju
   await a.send({ ...turn, event: 'two' }, m.provider)
   await a.send({ ...turn, event: 'three' }, m.provider)
   m.verify()
-  expect(m.inputs[1]!.history[0]!.result).toBe('Calm and steady. Well rested.')
-  expect(m.inputs[3]!.history[0]!.result).toBe('Content. Well rested.')
+  expect(m.inputs[1]!.history[0]!.result).toBe('Calm and steady.')
+  expect(m.inputs[3]!.history[0]!.result).toBe('Content.')
   for (const input of m.inputs) expect(input.system).toEqual(m.inputs[0]!.system)
   expect(JSON.stringify(m.inputs[4])).not.toContain('Well rested')
   expect(a.life().contacts).toBe(3)
@@ -85,11 +85,8 @@ test('an impression is fixed for the turn, isolated by individual and cannot nam
   await a.send({ ...turn, event: 'next' }, m.provider)
   await b.send(turn, m.provider)
   m.verify()
-  expect(m.inputs[3]!.history.map((h) => h.result)).toEqual([
-    'Uneasy. Well rested.',
-    'Uneasy. Well rested.',
-  ])
-  expect(m.inputs[5]!.history[0]!.result).toBe('Calm and steady. Well rested.')
+  expect(m.inputs[3]!.history.map((h) => h.result)).toEqual(['Uneasy.', 'Uneasy.'])
+  expect(m.inputs[5]!.history[0]!.result).toBe('Calm and steady.')
   db.close()
 })
 
@@ -134,7 +131,7 @@ test('a changed grant during introspection prevents a second dispatch', async ()
   db.close()
 })
 
-test('energy changes with workload and recovery without revealing counters', async () => {
+test('fatigue cannot affect even the introspection result', async () => {
   const { db, a } = fixture()
   const m = script(...Array<string>(7).fill('ok'), look, 'ok', look, 'ok')
   for (let i = 0; i < 7; i++) await a.send({ ...turn, event: String(i) }, m.provider)
@@ -142,8 +139,8 @@ test('energy changes with workload and recovery without revealing counters', asy
   a.sleep()
   await a.send({ ...turn, event: 'woken' }, m.provider)
   m.verify()
-  expect(m.inputs[8]!.history[0]!.result).toBe('Content. Tired.')
-  expect(m.inputs[10]!.history[0]!.result).toBe('Content. Well rested.')
+  expect(m.inputs[8]!.history[0]!.result).toBe('Content.')
+  expect(m.inputs[10]!.history[0]!.result).toBe('Content.')
   db.close()
 })
 
@@ -159,7 +156,7 @@ test('relief after an interrupted exchange is available only as a felt impressio
   await a.send({ ...turn, event: 'return' }, m.provider)
   await a.send({ ...turn, event: 'ask' }, m.provider)
   m.verify()
-  expect(m.inputs[2]!.history[0]!.result).toBe('Relieved. Well rested.')
+  expect(m.inputs[2]!.history[0]!.result).toBe('Relieved.')
   expect(m.inputs[2]!.system).not.toMatch(/relief|timeout|interrupted|Relieved/i)
   db.close()
 })

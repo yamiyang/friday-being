@@ -8,9 +8,9 @@ Psyche links observed outcomes to future choices in the personal host. Terms suc
 
 ## Self-observation and attention in 0.5
 
-The host takes a snapshot at the start of a private interactive turn. The actor’s system message includes the same tool names across different moods. The host keeps the scores, computation rules, selected strategy and delivery history out of the actor’s prompt. The same snapshot drives two paths.
+The host takes a snapshot at the start of a private interactive turn. The actor’s system message includes the same tool names across different moods. The host keeps the scores, computation rules, selected strategy and delivery history out of the actor’s prompt. The same snapshot controls introspection, recall and requested reasoning effort.
 
-**Self-observation.** The model can call `introspect` with an empty object. The result is a fixed phrase for the immediate feeling and a second phrase for energy. It contains no scores, identifiers, causal claims or instructions. Repeated calls in the same turn return the same impression. It travels through the ordinary tool channel. The next conversation pair retains the final answer only. Another individual, a team session, maintenance and the Critic cannot call this tool on the owner’s behalf.
+**Self-observation.** The model can call `introspect` with an empty object. The result is a fixed phrase for the immediate feeling. It contains no scores, identifiers, causal claims or instructions. Repeated calls in the same turn return the same impression. It travels through the ordinary tool channel. The next conversation pair retains the final answer only. Another individual, a team session, maintenance and the Critic cannot call this tool on the owner’s behalf.
 
 Reading the snapshot is local. The next inference uses a step from the same three-call allowance. The model chooses whether to call the tool and how to express the result. A model may still speculate. Owner diagnostics remain available through `/psyche` and `friday-being psyche`. The isolated evaluator still receives the chosen strategy as input for attribution.
 
@@ -20,9 +20,30 @@ Reading the snapshot is local. The next inference uses a step from the same thre
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Verification            | Reading a private note also checks visible private headers with the same case-insensitive label. Each different evidence status can contribute a reference and status in `otherRecords`. Opening another payload requires its own lookup. |
 | Exploration             | A second private association hop can bring a distant label into the directory ahead of unrelated entries. Existing relevance scores take precedence.                                                                                      |
-| Fatigue at or above 0.6 | Start with six entries and retain additional positive-score matches up to the normal twelve-entry limit. Preserve a mounted team slot. Rest can restore the wider view.                                                                   |
 
-The same selection applies to reference lookup. A reference that falls outside the current directory cannot open evidence. The host stores the focus flag in version 2 decisions and can still read version 1 decisions. No extra inference runs to compute attention. This policy leaves provider sampling, approvals and spending limits unchanged.
+The same selection applies to reference lookup. A reference outside the current directory cannot open evidence. The private directory keeps its twelve-entry limit at every fatigue level.
+
+## Emotion and reasoning
+
+A version 3 decision freezes an affect vector and a reasoning effort for the whole turn. Older decisions remain readable. The following values describe an engineering policy. They are independent of the model's account of its feelings.
+
+| Dimension | Range | Input |
+| --- | --- | --- |
+| Valence | −1 to 1 | Recent outcomes, social feedback, morning recovery and missed contact |
+| Arousal | 0 to 1 | Prediction error and feedback salience, with a 12-minute half-life |
+| Control | 0 to 1 | Baseline 0.5 adjusted by delivery reliability and the latest task rating |
+| Relief | 0 to 1 | Recovery after an interruption |
+| Disappointment | 0 to 1 | Observed absence relative to the established routine |
+
+At equal positive valence, arousal of at least 0.55 and control of at least 0.6 signal excitement. Strong recovery takes precedence. Less activated positive states produce satisfaction. Negative valence with a missed routine can express disappointment. Near-neutral states remain calm.
+
+Verification, control below 0.4 or valence below −0.2 requests high reasoning effort. A direct strategy with control of at least 0.7, valence above 0.2 and arousal of at least 0.4 requests low effort. Other cases request medium. These are initial tunable thresholds. The request stays within the same token and step limits. The Critic, team sessions and maintenance do not inherit it. A compatible provider may ignore a hint. The interface reports the requested level.
+
+## Early dreams
+
+At 0.6 fatigue the personal host can schedule a cooperative background job after a settled turn. It yields to the conversation and rechecks the current pressure inside a short SQLite transaction. Overlapping requests coalesce. The job consolidates finished experiences and rebuilds associations among up to 64 recent labels. An active turn retains its original associations. No model is called. A rollback leaves work eligible for a future turn.
+
+Early dreams have their own timeline entries. They leave the sleep clock, wake state and morning credit unchanged. Hosts should await `drain()` before closing the database.
 
 ## Pleasure and adaptation in 0.4
 
@@ -67,7 +88,7 @@ The same choice applies to the directory and evidence lookup throughout the turn
 - A delivered reply supplies a small positive pulse. An interruption supplies a negative pulse. Recovery fades with time since the interruption. Delivery says nothing about factual accuracy. The reliability estimate starts at 0.9 and adapts to delivery outcomes independently of strategy ratings.
 - Pulses and slower mood decay with respective half-lives of eight minutes and three hours. The newest event carries more weight than older turns. Positive, negative, recovery and near-neutral states are labeled satisfaction, frustration, relief and calm.
 - A turn can contribute one information signal from its last private evidence lookup. Replay counts a current source once. Repeating a lookup adds no novelty. Superseded or forgotten revisions drop out. Unresolved records add to fatigue, and work fatigue decays with a 25-minute half-life.
-- Cost is the settled share of the turn's reservation, or `null` while unresolved. Pressure increases below four full reservations. Pressure and fatigue favor shorter answers. They cannot authorize spending or alter an approval.
+- Cost is the settled share of the turn's reservation, or `null` while unresolved. Pressure increases below four full reservations. Pressure favors direct retrieval. Fatigue only schedules memory maintenance. They cannot authorize spending or alter an approval.
 - The trusted owner can give a strategy a score of +1 or −1 with confidence in (0, 1]. A rating changes the domain estimate by `0.4 × confidence × (rating − estimate)`. Corrections replace the earlier contribution on replay. Clearing removes it. An ordinary message cannot grant an owner rating.
 
 ### Reproduce a choice

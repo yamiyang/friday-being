@@ -25,7 +25,7 @@ export function memory(store: Store, notes: readonly Note[] = [], dreams: () => 
     })
   }
   const catalog = digest([...rules.values()])
-  function project(view: View, query: string, strategy: Strategy, focused: boolean) {
+  function project(view: View, query: string, strategy: Strategy) {
     const { audience, session } = view
     if (audience !== 'owner' && audience !== 'team') throw Error('INVALID_VIEW')
     const personal = audience === 'owner'
@@ -76,13 +76,11 @@ export function memory(store: Store, notes: readonly Note[] = [], dreams: () => 
           Number(b.status === priority) - Number(a.status === priority),
       )
     }
-    // A narrow focus drops only filler. Preserve matches and the mounted team slot.
     const mounted = ranked.find((n) => n.space === 'team')
-    const selected = ranked.slice(0, 12).filter((n, i) => !focused || i < 6 || n.score > 0)
+    const selected = ranked.slice(0, 12)
     if (mounted && !selected.includes(mounted)) {
       const last = selected.length - 1
-      if (selected.length < 12 && selected[last]!.score > 0) selected.push(mounted)
-      else selected[last] = mounted
+      selected[last] = mounted
     }
     const refs = new Map(
       selected.map((n) => [n.key, digest(version, n.key, n.revision).slice(0, 24)]),
@@ -103,8 +101,8 @@ export function memory(store: Store, notes: readonly Note[] = [], dreams: () => 
     }))
   }
   return {
-    directory(view: View, query: string, strategy: Strategy = 'direct', focused = false) {
-      return project(view, query, strategy, focused).map((n) => n.entry)
+    directory(view: View, query: string, strategy: Strategy = 'direct') {
+      return project(view, query, strategy).map((n) => n.entry)
     },
     recall(
       view: View,
@@ -112,9 +110,8 @@ export function memory(store: Store, notes: readonly Note[] = [], dreams: () => 
       ref: string,
       strategy: Strategy = 'direct',
       onPrivateRead?: (revision: number) => void,
-      focused = false,
     ) {
-      const current = project(view, query, strategy, focused)
+      const current = project(view, query, strategy)
       const hit = current.find((n) => n.entry.ref === ref)
       if (!hit) throw new ToolFailure('UNAVAILABLE')
       const note =

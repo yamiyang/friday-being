@@ -113,40 +113,32 @@ test('curiosity follows a second private hop without copying details or changing
   db.close()
 })
 
-test('tired attention prunes only incidental entries, keeps shared knowledge and rejects a hidden reference', async () => {
+test('fatigue alone cannot change attention, recall, strategy or inference', async () => {
   const { db, a, add } = fixture()
   a.grantTeam(true)
   for (let i = 0; i < 15; i++) add('n' + i, 'topic-' + i + '!')
-  const full = a.directory(turn, '')
-  const ref = full[7]!.ref
-  const hiddenDetail = a.recall(turn, '', ref).detail
+  const ref = a.directory(turn, '')[7]!.ref
   const m = script(
     ...Array<string>(7).fill('ok'),
     () => ({ kind: 'tool', action: { name: 'memory.read', args: { ref } } }),
-    'no evidence',
-    'specific',
-    'rested',
+    'ok',
   )
   for (let i = 0; i < 7; i++) await a.send({ ...turn, event: String(i) }, m.provider)
-  expect(a.psyche().fatigue).toBeGreaterThan(0.6)
-  const rejected = await a.send(turn, m.provider)
-  const matches = Array.from({ length: 9 }, (_, i) => 'topic-' + i + '!')
-  await a.send({ ...turn, event: 'query', user: matches.join(' ') }, m.provider)
-  expect(a.directory(turn, '')).toEqual(full)
+  const tired = a.psyche()
+  expect(tired.fatigue).toBeGreaterThan(0.6)
+  await a.send(turn, m.provider)
+  expect(directory(m.inputs[7]!)).toEqual(directory(m.inputs[0]!))
+  expect(m.inputs[8]!.history[0]!.result).toContain(a.recall(turn, '', ref).detail)
+  const before = a.psyche()
   a.sleep()
-  await a.send({ ...turn, event: 'after' }, m.provider)
+  expect(a.psyche()).toMatchObject({
+    fatigue: 0,
+    affect: before.affect,
+    alternatives: before.alternatives,
+    reasoningEffort: before.reasoningEffort,
+  })
+  await a.drain()
+  expect(db.prepare("SELECT count(*) AS n FROM life_v1 WHERE kind='dream'").get()!.n).toBe(0)
   m.verify()
-  expect(directory(m.inputs[0]!)).toHaveLength(12)
-  expect(a.decision(turn.event)).toMatchObject({ version: 2, focused: true })
-  expect(a.decision('after')).toMatchObject({ version: 2, focused: false })
-  expect(directory(m.inputs[7]!)).toHaveLength(6)
-  expect(directory(m.inputs[7]!).at(-1)!.label).toBe(teamNotes[0]!.label)
-  expect(rejected).toEqual({ status: 'completed', output: 'no evidence', usage: 8 })
-  expect(JSON.parse(m.inputs[8]!.history[0]!.result).error.code).toBe('UNAVAILABLE')
-  expect(JSON.stringify(m.inputs[8]!)).not.toContain(hiddenDetail)
-  const selected = directory(m.inputs[9]!).map((n) => n.label)
-  expect(selected).toHaveLength(10)
-  expect(selected).toEqual(expect.arrayContaining([...matches, teamNotes[0]!.label]))
-  expect(directory(m.inputs[10]!)).toHaveLength(12)
   db.close()
 })

@@ -5,7 +5,19 @@ const strategies = ['direct', 'verify', 'explore'] as const
 export type Strategy = (typeof strategies)[number]
 export type Rating = 'good' | 'bad' | 'clear'
 type Result = 'delivered' | 'interrupted' | 'stopped'
-type Decision = ({ version: 1 } | { version: 2; focused: boolean }) & {
+type Effort = 'low' | 'medium' | 'high'
+type Affect = {
+  valence: number
+  arousal: number
+  control: number
+  relief: number
+  disappointment: number
+}
+type Decision = (
+  | { version: 1 }
+  | { version: 2; focused: boolean }
+  | { version: 3; affect: Affect; reasoningEffort: Effort }
+) & {
   strategy: Strategy
   expected: number
   alternatives: { strategy: Strategy; score: number }[]
@@ -53,6 +65,8 @@ export function project(
   const exposure = new Map<string, { strength: number; at: number }>()
   let previous: Experience | undefined
   let reliability = 0.9
+  let arousal = 0,
+    control = 0.5
   const seen = new Set<string>()
   let signals: {
     reward: number
@@ -106,6 +120,15 @@ export function project(
       cost: row.cost,
       surprise: Math.max(Math.abs(error), row.surprise * confidence),
     }
+    // Activation follows prediction error and salient feedback. Control follows
+    // reliable outcomes and task appraisal. Both return to baseline with time.
+    const feedback = confidence * decay(row.rated, 12)
+    arousal = bound(
+      0.45 * arousal +
+        Math.abs(error) * decay(finished, 12) +
+        Math.max(Math.abs(row.social), row.surprise) * feedback,
+    )
+    control = Math.max(0, bound(0.5 + (reliability - 0.9) + 0.4 * rating * feedback))
     relief = recovery * decay(finished, 8)
     // Recent events should still matter after a long streak of routine successes.
     valence = bound(
@@ -136,16 +159,14 @@ export function project(
   }
   fatigue = bound(fatigue + Math.min(0.35, conflicts * 0.04))
   valence = bound(valence + life.morning / 50 - 0.4 * life.disappointment)
-  const emotion: keyof typeof impressions =
-    life.disappointment > 0.15 && valence < 0
-      ? 'disappointment'
-      : Math.abs(valence) < 0.06
-        ? 'calm'
-        : valence < 0
-          ? 'frustration'
-          : relief > 0.3
-            ? 'relief'
-            : 'satisfaction'
+  const dimensions: Affect = {
+    valence,
+    arousal,
+    control,
+    relief,
+    disappointment: life.disappointment,
+  }
+  const emotion = impression(dimensions)
   const affect = controls.affect === false ? 0 : bound(valence + 0.4 * mood)
   const drives = {
     curiosity: bound(interest * 0.25),
@@ -155,7 +176,7 @@ export function project(
     affiliation: 0.5 - 0.5 * signals.social,
   }
   const priors = {
-    direct: 0.15 + 0.15 * (pressure + fatigue),
+    direct: 0.15 + 0.15 * pressure,
     verify: 0.04 + 0.25 * Math.max(0, 0.9 - reliability) + Math.max(0, -affect) * 0.55,
     explore: 0.02 + drives.curiosity * 0.25 + Math.max(0, affect) * 0.08,
   }
@@ -167,6 +188,8 @@ export function project(
     .sort((a, b) => b.score - a.score)
   const strategy = alternatives[0]!.strategy
   return {
+    affect: dimensions,
+    reasoningEffort: effort(dimensions, strategy),
     pleasure: 50 + 50 * valence,
     emotion,
     lastTurn: previous?.outcome ?? 'none',
@@ -188,14 +211,32 @@ export type Psyche = ReturnType<typeof project>
 
 // Only this fixed vocabulary can cross the actor's self-observation boundary.
 const impressions = {
+  excitement: 'Excited.',
   calm: 'Calm and steady.',
   satisfaction: 'Content.',
   frustration: 'Uneasy.',
   disappointment: 'A little down.',
   relief: 'Relieved.',
 }
-export function tired(state: Psyche) {
-  return state.fatigue >= 0.6
+export function impression({
+  valence,
+  arousal,
+  control,
+  disappointment,
+  relief,
+}: Affect): keyof typeof impressions {
+  if (disappointment > 0.15 && valence < 0) return 'disappointment'
+  if (Math.abs(valence) < 0.06) return 'calm'
+  if (valence < 0) return 'frustration'
+  if (relief > 0.3) return 'relief'
+  if (arousal >= 0.55 && control >= 0.6) return 'excitement'
+  return 'satisfaction'
+}
+
+function effort({ control, valence, arousal }: Affect, strategy: Strategy): Effort {
+  if (strategy === 'verify' || control < 0.4 || valence < -0.2) return 'high'
+  if (strategy === 'direct' && control >= 0.7 && valence > 0.2 && arousal >= 0.4) return 'low'
+  return 'medium'
 }
 
 export function selfObservation(read: () => Psyche) {
@@ -205,13 +246,13 @@ export function selfObservation(read: () => Psyche) {
     write: false,
     approval: false,
     description:
-      'Check how you feel right now before describing your feelings or energy. Report only the impression. Do not infer causes, blame anyone or ask for reassurance.',
+      'Check how you feel right now before describing your feelings. Report only the impression. Do not infer causes, blame anyone or ask for reassurance.',
     execute: () => introspect(read()),
   }
 }
 
 function introspect(state: Psyche) {
-  return impressions[state.emotion] + (tired(state) ? ' Tired.' : ' Well rested.')
+  return impressions[state.emotion]
 }
 
 export function psychology(
@@ -266,8 +307,9 @@ export function psychology(
   function begin(event: string, domain: string, state: Psyche) {
     const { strategy, alternatives, preferences } = state
     const plan: Decision = {
-      version: 2,
-      focused: tired(state),
+      version: 3,
+      affect: state.affect,
+      reasoningEffort: state.reasoningEffort,
       strategy,
       alternatives,
       expected: preferences[strategy],

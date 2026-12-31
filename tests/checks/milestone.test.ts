@@ -301,9 +301,13 @@ test('an upgrade preserves an old plan, creates a scoped new decision and never 
     await b.send({ ...t, event: 'new' }, m.provider)
     m.verify()
     expect(b.decision('old')).toEqual(old)
-    expect(b.decision('new')).toMatchObject({ version: 2, focused: false, strategy: 'verify' })
+    expect(b.decision('new')).toMatchObject({
+      version: 3,
+      reasoningEffort: 'high',
+      strategy: 'verify',
+    })
     expect(m.inputs[0]!.system).toEqual(first.inputs[0]!.system)
-    expect(m.inputs[1]!.history[0]!.result).toBe('Uneasy. Well rested.')
+    expect(m.inputs[1]!.history[0]!.result).toBe('Uneasy.')
     expect(m.inputs[1]!.system).not.toMatch(/Psyche|pleasure|Uneasy/i)
     expect(b.balance().interactive).toBe(988)
   } finally {

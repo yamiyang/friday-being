@@ -17,7 +17,7 @@ Friday Being gives each agent a private history, a memory index, and a daily rhy
 - **Adapt.** A separate Critic reviews selected exchanges. Repeated corrections can shift a preference from answering directly to checking the evidence first.
 - **Rest.** The local clock learns quiet hours. During rest, Being connects related memories and consolidates feedback without calling a model.
 
-Ask _“How are you feeling?”_ The model can call `introspect` for a brief description of its state. Fatigue also changes how much memory enters the next turn, even if the model never calls the tool. [How Psyche works](docs/psyche.md)
+Ask _“How are you feeling?”_ The model can call `introspect` for a brief description of its state. Being uses its emotional state to choose the reasoning effort requested from the provider. Fatigue schedules background memory consolidation while the conversation continues. [How Psyche works](docs/psyche.md)
 
 ## Quick start
 

@@ -333,3 +333,18 @@ test('invalid file arguments reach the actor as a failed result without review o
     result: reply.content,
   })
 })
+
+test('native actor sends effort over HTTP and keeps the plan fixed through a tool call', async () => {
+  const { transport, connect } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  transport
+    .mockResolvedValueOnce(answer())
+    .mockResolvedValueOnce(tool('introspect', {}))
+    .mockResolvedValueOnce(answer())
+  await p.send('one', 'hello', vi.fn(), signal)
+  await p.send('one', 'follow', vi.fn(), signal)
+  const requests = transport.mock.calls.map(([, i]) => JSON.parse(String(i!.body)))
+  expect(requests.map((x) => x.reasoning_effort)).toEqual(['medium', 'medium', 'medium'])
+  expect(requests[0].messages[0]).toEqual(requests[1].messages[0])
+  expect(requests[2].messages.at(-1).content).toBe('Content.')
+})

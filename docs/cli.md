@@ -65,7 +65,7 @@ The first command disables reviews for this launch. For the second, replace `sma
 
 ## See what changed
 
-Ask Friday how it is doing. During a private conversation, the model can call `introspect()` and receive a short impression such as “Calm and steady. Well rested.” The system message lists the tool name. Internal scores, reward rules and the current strategy stay out of the acting model’s instructions. Tool use depends on the model. Reading the impression is local. The model call that follows it uses the normal turn budget.
+Ask Friday how it is doing. During a private conversation, the model can call `introspect()` and receive a short impression such as “Calm and steady.” The system message lists the tool name. Internal scores, reward rules and the current strategy stay out of the acting model’s instructions. Tool use depends on the model. Reading the impression is local. The model call that follows it uses the normal turn budget.
 
 For an owner’s view, enter `/psyche` to inspect the state for the next turn. A busy conversation can narrow the memory directory. After an interruption, opening a note can surface other records with the same label and a different evidence status. These [changes in attention](psyche.md#self-observation-and-attention-in-05) apply even when the model never asks about its state.
 
@@ -95,7 +95,7 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ```sh
 pnpm pack:cli
-npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.3.tgz
+npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.4.tgz
 friday-being chat
 friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat

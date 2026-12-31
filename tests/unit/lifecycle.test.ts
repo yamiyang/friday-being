@@ -265,7 +265,7 @@ test('only an observed break in a learned routine changes pleasure and can yield
   await b.send({ ...turn, event: 'return' }, m.provider)
   expect(b.life().disappointment).toBe(0)
   expect(m.inputs.at(-1)!.system).not.toContain('disappointment')
-  expect(m.inputs.at(-1)!.history[0]!.result).toBe('A little down. Well rested.')
+  expect(m.inputs.at(-1)!.history[0]!.result).toBe('A little down.')
   m.verify()
   db.close()
 })
@@ -334,5 +334,56 @@ test('another handle cannot enter manual sleep during a pending reservation', as
   })
   expect(() => b.sleep()).toThrow('PENDING_RUN')
   expect(b.life().rests).toBe(0)
+  db.close()
+})
+
+test('early dreams can finish during an active inference without changing its recall, phase or budget', async () => {
+  const { a, db } = fixture()
+  for (const id of ['one', 'two'])
+    a.record({
+      id,
+      event: id,
+      source: id,
+      label: 'topic ' + id,
+      status: 'claim',
+      detail: id,
+      expected: 0,
+    })
+  const warm = script(...Array<string>(7).fill('ok'))
+  for (let i = 0; i < 7; i++) await a.send({ ...turn, event: 'warm' + i }, warm.provider)
+  warm.verify()
+  const before = a.balance().interactive
+  expect(a.psyche().fatigue).toBeGreaterThanOrEqual(0.6)
+  const m = script(async () => {
+    await a.drain()
+    expect(a.life()).toMatchObject({ phase: 'awake', rests: 0, morning: 0 })
+    expect(a.psyche().fatigue).toBe(0)
+    expect(a.directory(turn, '')[0]!.tentative).toHaveLength(1)
+    return { kind: 'tool', action: { name: 'introspect', args: {} } }
+  }, 'reply')
+  await a.send({ ...turn, event: 'live' }, m.provider)
+  m.verify()
+  expect(m.inputs[0]!.context).toEqual(m.inputs[1]!.context)
+  expect(a.balance().interactive).toBe(before - 8)
+  expect(a.psyche().fatigue).toBeCloseTo(0.09)
+  expect(db.prepare("SELECT count(*) AS n FROM life_v1 WHERE kind='dream'").get()!.n).toBe(1)
+  db.close()
+})
+
+test('failed early consolidation rolls back and the next turn retries it once', async () => {
+  const { a, db } = fixture()
+  db.exec(
+    "CREATE TRIGGER refuse BEFORE INSERT ON life_v1 WHEN NEW.kind='dream' BEGIN SELECT RAISE(ABORT, 'busy'); END",
+  )
+  const m = script(...Array<string>(10).fill('ok'))
+  for (let i = 0; i < 8; i++) await a.send({ ...turn, event: 'x' + i }, m.provider)
+  await a.drain()
+  expect(a.psyche().fatigue).toBeGreaterThan(0.6)
+  db.exec('DROP TRIGGER refuse')
+  for (let i = 8; i < 10; i++) await a.send({ ...turn, event: 'x' + i }, m.provider)
+  await a.drain()
+  expect(a.psyche().fatigue).toBeLessThan(0.12)
+  expect(db.prepare("SELECT count(*) AS n FROM life_v1 WHERE kind='dream'").get()!.n).toBe(1)
+  m.verify()
   db.close()
 })

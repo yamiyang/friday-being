@@ -93,8 +93,8 @@ test('a private plan precedes inference and only trusted, revisioned feedback ch
     expect(a.decision('one')).toMatchObject({
       strategy: 'direct',
       expected: 0,
-      version: 2,
-      focused: false,
+      version: 3,
+      reasoningEffort: 'medium',
     })
     expect(a.decision('one')!.alternatives).toHaveLength(3)
     expect(input.system).not.toContain('Psyche')
@@ -350,4 +350,42 @@ test('a personal decision can never acquire a reward from another tenant or duri
   expect(foreign.psyche().lastTurn).toBe('none')
   m.verify()
   db.close()
+})
+
+test('the same positive valence can feel calm or excited and controls real reasoning effort', async () => {
+  const { a, db, advance } = fixture()
+  const m = script('one', 'two', 'three', 'four')
+  expect(a.psyche().affect).toMatchObject({ valence: 0, arousal: 0, control: 0.5 })
+  await a.send(turn, m.provider)
+  const ordinary = a.psyche()
+  expect(ordinary.emotion).toBe('satisfaction')
+  a.feedback('one', 0, 'good')
+  const excited = a.psyche()
+  expect(excited.emotion).toBe('excitement')
+  expect(excited.affect.arousal).toBeGreaterThan(ordinary.affect.arousal)
+  expect(excited.affect.control).toBeGreaterThan(ordinary.affect.control)
+  await a.send({ ...turn, event: 'positive' }, m.provider)
+  a.feedback('one', 1, 'bad')
+  await a.send({ ...turn, event: 'negative' }, m.provider)
+  advance(86400000)
+  await a.send({ ...turn, event: 'later', domain: 'new' }, m.provider)
+  expect(m.inputs.map((i) => i.reasoningEffort)).toEqual(['medium', 'low', 'high', 'medium'])
+  expect(new Set(m.inputs.map((i) => i.system)).size).toBe(1)
+  expect(a.decision('positive')).toMatchObject({
+    version: 3,
+    reasoningEffort: 'low',
+    affect: excited.affect,
+  })
+  expect(a.psyche().affect.arousal).toBeLessThan(excited.affect.arousal)
+  m.verify()
+  db.close()
+})
+
+test('equal pleasure can express different emotions depending on activation and control', async () => {
+  const { impression } = await import('../../packages/being/src/psyche.js')
+  const positive = { valence: 0.6, arousal: 0.8, control: 0.8, disappointment: 0, relief: 0 }
+  expect(impression(positive)).toBe('excitement')
+  expect(impression({ ...positive, arousal: 0.2 })).toBe('satisfaction')
+  expect(impression({ ...positive, control: 0.2 })).toBe('satisfaction')
+  expect(impression({ ...positive, relief: 0.8 })).toBe('relief')
 })

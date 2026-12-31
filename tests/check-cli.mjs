@@ -71,7 +71,7 @@ try {
    if (last.content === 'feeling') {
      delta = {tool_calls:[{id:'feel',index:0,type:'function',function:{name:'introspect',arguments:'{}'}}]}
    } else if (last.role === 'tool' && last.tool_call_id === 'feel') {
-     assert.equal(last.content,'Calm and steady. Well rested.')
+     assert.equal(last.content,'Calm and steady.')
      assert.deepEqual(body.messages.at(-2).tool_calls[0].function,{name:'introspect',arguments:'{}'})
      delta = {content:'steady'}
    } else if (last.content === 'save') {

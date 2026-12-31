@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createFriday,
@@ -9,6 +10,7 @@ import {
   type State,
 } from 'fridai-sdk'
 import {
+  atomic,
   initialize,
   digest,
   text,
@@ -22,7 +24,7 @@ import { critic, type Candidate, type CriticOptions } from './critic.js'
 export type { CriticOptions, TickOptions }
 import { dreaming } from './dream.js'
 import { lifecycle, type TickOptions } from './lifecycle.js'
-import { psychology, selfObservation, tired } from './psyche.js'
+import { psychology, selfObservation } from './psyche.js'
 export type { Psyche, Rating, Strategy, Controls } from './psyche.js'
 import { memory, type View } from './memory.js'
 export type { Identity, Observation, Note, OwnerScope, Allowance, View }
@@ -93,6 +95,30 @@ export function openBeing(
     mind.sleep()
     dream.consolidate()
   }
+  // Cooperative background job. Never hold a transaction across a yield.
+  // A second host or a scheduled sleep may finish the same work first.
+  let background: Promise<void> | undefined
+  function requestDream() {
+    if (background) return
+    background = new Promise<void>((resume) => setImmediate(resume))
+      .then(() => {
+        atomic(db, () => {
+          if (mind.psyche().fatigue < 0.6) return
+          consolidate()
+          db.prepare("INSERT INTO life_v1(space,kind,id,at) VALUES(?,'dream',?,?)").run(
+            store.key,
+            randomUUID(),
+            now(),
+          )
+        })
+      })
+      .catch(() => {
+        // A failed optional transaction leaves the pressure intact for the next turn.
+      })
+      .finally(() => {
+        background = undefined
+      })
+  }
   async function act(
     { session, audience, user, event, domain = 'general' }: Turn,
     provider: ModelProvider,
@@ -131,7 +157,9 @@ export function openBeing(
     const started = now()
     const internal =
       audience === 'owner' && activity === 'interactive' ? mind.psyche(domain) : undefined
-    const focused = internal !== undefined && tired(internal)
+    // Keep the association graph stable even if another turn finishes dreaming.
+    const links = dream.edges()
+    const recall = memory(store, teamNotes, () => links)
     const grants = ['memory.read']
     if (learn) grants.push('memory.remember')
     if (internal) grants.push('introspect')
@@ -148,7 +176,7 @@ export function openBeing(
               name: 'memory',
               version: '2',
               provide() {
-                visible = graph.directory(view, user, internal?.strategy, focused)
+                visible = recall.directory(view, user, internal?.strategy)
                 return [{ id: 'directory', content: JSON.stringify(visible), required: true }]
               },
             },
@@ -174,16 +202,9 @@ export function openBeing(
                         entries: visible.map(({ ref, label }) => ({ ref, label })),
                         hint: 'Use an entry ref only when relevant. If the list is empty, answer now without recalling a memory.',
                       })
-                    const note = graph.recall(
-                      view,
-                      user,
-                      ref!,
-                      internal?.strategy,
-                      (revision) => {
-                        observed = revision
-                      },
-                      focused,
-                    )
+                    const note = recall.recall(view, user, ref!, internal?.strategy, (revision) => {
+                      observed = revision
+                    })
                     return JSON.stringify(note)
                   },
                 },
@@ -233,6 +254,7 @@ export function openBeing(
       },
     }
     const run = createFriday({
+      reasoningEffort: internal && (() => internal.reasoningEffort),
       onModelStart() {
         if (stale()) throw Error('STALE_VIEW')
         outstanding = true
@@ -329,6 +351,7 @@ export function openBeing(
             finished,
           )
       })
+      if (internal && internal.fatigue + 0.09 >= 0.6) requestDream()
       if (outdated) return { status: 'invalidated', usage } as const
       if (activity === 'interactive' && state.status === 'completed') {
         candidate = internal
@@ -356,7 +379,9 @@ export function openBeing(
     stop: life.stop,
     tick: (options?: TickOptions) => life.tick(consolidate, options),
     criticStatus: () => evaluator.status(),
-    drain: evaluator.drain,
+    async drain() {
+      await Promise.all([evaluator.drain(), background])
+    },
     psyche: mind.psyche,
     decision: mind.decision,
     feedback: mind.feedback,

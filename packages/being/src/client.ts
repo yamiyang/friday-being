@@ -110,7 +110,7 @@ function connectBeing(
       .reverse()
     const dreams = db
       .prepare(
-        "SELECT seq AS id,at FROM life_v1 WHERE space=? AND kind='sleep' ORDER BY seq DESC LIMIT 50",
+        "SELECT seq AS id,at,kind FROM life_v1 WHERE space=? AND kind IN ('sleep','dream') ORDER BY seq DESC LIMIT 50",
       )
       .all(space)
     const links = db
@@ -139,6 +139,7 @@ function connectBeing(
     pending.finish(allow)
     return true
   }
+  const actor = config && openAICompatible({ ...config, allowTextStop: true })
   async function send(
     session: string,
     user: string,
@@ -149,7 +150,7 @@ function connectBeing(
     if (person.balance().pending) return { type: 'error', code: 'BUSY' }
     current = session
     resources.add(person.release)
-    const provider = openAICompatible({ ...config, allowTextStop: true })
+    const provider = actor!
     let steps = 0,
       action = '',
       code = 'RUN_FAILED'

@@ -1,5 +1,5 @@
 import { createFridaySession, type AgentOptions, type CompatibleOptions } from 'fridai-sdk'
-import { selfObservation, project, tired, type Psyche, type Strategy } from './psyche.js'
+import { selfObservation, project, type Psyche, type Strategy } from './psyche.js'
 
 export type HostedObservation = {
   finished: number
@@ -46,10 +46,10 @@ export function snapshot(host: Pick<BeingJournal, 'read' | 'now'>) {
     }))
   return project(rows, 'chat', host.now(), 0, 0, {}, { morning: 0, disappointment: 0 })
 }
-function select(facts: readonly string[], user: string, state: Psyche) {
+function select(facts: readonly string[], user: string) {
   const words = user.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []
   const exact = facts.filter((f) => words.some((w) => f.toLowerCase().includes(w)))
-  const count = tired(state) ? 6 : 24
+  const count = 24
   return [...new Set([...exact, ...facts])].slice(0, Math.max(count, exact.length))
 }
 export function createBeingSession(options: AgentOptions, host: BeingJournal = transient()) {
@@ -58,6 +58,7 @@ export function createBeingSession(options: AgentOptions, host: BeingJournal = t
   let selected: string[]
   const core = createFridaySession({
     ...options,
+    reasoningEffort: () => state.reasoningEffort,
     grants: [...(options.grants ?? []), 'introspect'],
     contextProviders: [
       ...(options.contextProviders ?? []),
@@ -89,7 +90,7 @@ export function createBeingSession(options: AgentOptions, host: BeingJournal = t
       busy = true
       try {
         state = snapshot(host)
-        selected = select(facts, user, state)
+        selected = select(facts, user)
         const result = await core.send(user, review)
         const outcome =
           result.status === 'completed'

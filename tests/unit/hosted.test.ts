@@ -39,12 +39,12 @@ test('hosted conversations use the same private feeling tool, retain only numeri
   expect(m.inputs[0]!.system).toContain('Editor')
   expect(m.inputs[0]!.system).toContain('check style')
   expect(m.inputs[0]!.system).not.toMatch(/psyche|valence|emotion|pleasure/i)
-  expect(m.inputs[1]!.history[0]!.result).toBe('Calm and steady. Well rested.')
+  expect(m.inputs[1]!.history[0]!.result).toBe('Calm and steady.')
   await sdk.createBeingSession(options, host).send('second')
-  expect(m.inputs[3]!.history[0]!.result).toBe('Content. Well rested.')
+  expect(m.inputs[3]!.history[0]!.result).toBe('Content.')
   advance()
   await sdk.createBeingSession(options, host).send('third')
-  expect(m.inputs[5]!.history[0]!.result).toBe('Calm and steady. Well rested.')
+  expect(m.inputs[5]!.history[0]!.result).toBe('Calm and steady.')
   m.verify()
 })
 test('a standalone session has its own state and a failed call affects later attention', async () => {
@@ -63,10 +63,10 @@ test('a standalone session has its own state and a failed call affects later att
   expect((await failure.send('interruption')).status).toBe('failed')
   expect(h.rows[0]!.outcome).toBe('interrupted')
   await sdk.createBeingSession({ provider: m.provider }, h.host).send('now')
-  expect(m.inputs[1]!.history[0]!.result).toBe('Uneasy. Well rested.')
+  expect(m.inputs[1]!.history[0]!.result).toBe('Uneasy.')
   expect(h.rows[1]!.strategy).toBe('verify')
   await sdk.createBeingSession({ provider: m.provider }).send('other')
-  expect(m.inputs[3]!.history[0]!.result).toBe('Calm and steady. Well rested.')
+  expect(m.inputs[3]!.history[0]!.result).toBe('Calm and steady.')
   m.verify()
 })
 test('hosted mode keeps body approval authority, the original result and a single observation per turn', async () => {
@@ -103,7 +103,7 @@ test('hosted mode keeps body approval authority, the original result and a singl
   m.verify()
 })
 
-test('the hosted runtime changes actual recall without a prompt override and keeps matching facts under fatigue', async () => {
+test('hosted recall retains its full context under fatigue', async () => {
   const { host, rows } = fixture()
   const facts = Array.from({ length: 10 }, (_, i) => 'topic-' + i)
   const m = script(...Array<string>(8).fill('ok'))
@@ -112,7 +112,7 @@ test('the hosted runtime changes actual recall without a prompt override and kee
     await sdk.createBeingSession(opts, host).send('topic-9', undefined, facts)
   m.verify()
   expect(m.inputs[0]!.context).toContain('topic-8')
-  expect(m.inputs[7]!.context).not.toContain('topic-8')
+  expect(m.inputs[7]!.context).toEqual(m.inputs[0]!.context)
   expect(m.inputs[7]!.context).toContain('topic-9')
   expect(m.inputs[7]!.system).toContain('manual')
   expect(rows).toHaveLength(8)
@@ -137,7 +137,7 @@ test('a hosted snapshot stays fixed while a concurrent send is rejected', async 
   release()
   await pending
   await session.send('three')
-  expect(m.inputs[2]!.history[0]!.result).toBe('Content. Well rested.')
+  expect(m.inputs[2]!.history[0]!.result).toBe('Content.')
   m.verify()
 })
 test('a long standalone session rotates its local observations without changing grants', async () => {
