@@ -26,6 +26,19 @@ Opening an identity for inspection never grants file access. A new conversation 
 
 `library.bodies` passes through Friday Agent's [transfer interface](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#transfer-bodies-to-an-agent). Call `bodies.list(name)` to read every Body and what one individual may do with it. `bodies.transfer(name, relationship, hours?, body?)` changes one, and the Body defaults to `local`. Agent saves the choice, applies expiry and issues or revokes grants. Being adds only the individual's identity and the host opt-outs. Transfer access only for an explicit choice by the authenticated owner and never expose it to the model. See the [modes](cli.md#change-what-friday-may-do).
 
+## Display a turn
+
+A client can show everything without knowing tool names, limits or error codes.
+
+| Event                           | What to show                                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `thinking`                      | The model is working                                                                                   |
+| `reasoning` and `text`          | Model output                                                                                           |
+| `system`                        | A message from the agent itself. Consecutive events continue one message                               |
+| `tool`, `approval` and `result` | One call, matched by `id`. Use `title` instead of `name` if present and show `note` beside an approval |
+
+A failed `send` returns `{ type: 'error', code, text, retry }`. Show `text` unchanged. It explains the cause and warns if an action may have run. Offer to send the message again only if `retry` is true. `code` is for logs and storage. `explainError(code, request)` returns the text for a stored code, or undefined for a code from elsewhere.
+
 ## Long conversations
 
 Each session and audience has its own stored conversation. Friday Agent [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests to the same turn and decides when the record must go.
@@ -34,7 +47,7 @@ Each session and audience has its own stored conversation. Friday Agent [condens
 - **Retraction** — Forgetting a source, correcting a memory or changing team access erases every stored conversation of that individual in the same transaction. A summary could otherwise repeat the withdrawn text. A turn still in progress is invalidated. Learning a new fact keeps all conversations.
 - **Ending one** — Call `person.endSession(session)` or `connection.endSession(session)` when the owner deletes a conversation. Learned memories stay. The terminal cannot resume a conversation, so it ends its own on exit.
 - **Size** — `context` sets the space in UTF-16 units. `openBeing` defaults to 24,576. The personal host uses 96,000. Set `FRIDAY_BEING_CONTEXT` lower for a model with a small window.
-- **Display** — While a summary is written, Friday Agent says so in ordinary text. `connection.send` forwards it as a normal `text` event, so a client needs no special handling. The summary itself is never emitted. A message that cannot fit returns `CONTEXT_LIMIT`.
+- **Display** — While a summary is written, the agent says so in a `system` event. The summary itself is never emitted. A message that cannot fit returns `CONTEXT_LIMIT`.
 
 ## macOS Keychain
 

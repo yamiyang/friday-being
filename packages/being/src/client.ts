@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies } from './personal.js'
 import type { BodyAccess, Display } from './index.js'
 import {
+  explainFailure,
+  localize,
   openAICompatible,
   type BodyTransfers,
   type ModelProvider,
@@ -25,14 +27,26 @@ export interface Provider {
   timeoutMs?: number
   transport?: CompatibleOptions['transport']
 }
+type Call = {
+  name: string
+  id: string
+  args: Record<string, string>
+  /** A readable name, when the tool has one. */
+  title?: string
+}
 export type Event =
   | { type: 'thinking' }
   | { type: 'text' | 'reasoning'; text: string }
-  | { type: 'tool' | 'approval'; name: string; id: string; args: Record<string, string> }
+  /** Written by the agent itself, not by the model. Repeated events continue one message. */
+  | { type: 'system'; text: string }
+  | ({ type: 'tool' } & Call)
+  /** A note tells the owner what to consider before allowing the action. */
+  | ({ type: 'approval'; note?: string } & Call)
   | { type: 'result'; name: string; id: string; result: string; failed?: true }
 export type Reply =
   | { type: 'done'; steps: number; used: number; output: string }
-  | { type: 'error'; code: string }
+  /** Show the text as it is. Offer to send the message again only if `retry` is set. */
+  | { type: 'error'; code: string; text: string; retry?: true }
 
 export function validateProvider(provider: Provider) {
   openAICompatible(provider)
@@ -71,16 +85,51 @@ export function openLibrary(home: string, env: NodeJS.ProcessEnv, cwd = resolve(
     },
   }
 }
-const providerErrors = new Map([
+// The first entry for a code also supplies its explanation.
+const causes = new Map([
+  ['denied', 'DENIED'],
+  ['step_limit_reached', 'STEP_LIMIT_REACHED'],
+  ['budget_exhausted', 'BUDGET_EXHAUSTED'],
+  ['CONTEXT_LIMIT', 'CONTEXT_LIMIT'],
   ['transport_error', 'PROVIDER_NETWORK'],
   ['invalid_response', 'PROVIDER_RESPONSE'],
+  ['timeout', 'PROVIDER_TIMEOUT'],
+  ['http_408', 'PROVIDER_TIMEOUT'],
+  ['http_504', 'PROVIDER_TIMEOUT'],
   ['http_401', 'PROVIDER_AUTH'],
   ['http_403', 'PROVIDER_AUTH'],
   ['http_429', 'PROVIDER_RATE_LIMIT'],
-  ['http_408', 'TIMEOUT'],
-  ['http_504', 'TIMEOUT'],
-  ['timeout', 'TIMEOUT'],
+  ['http_500', 'PROVIDER_UNAVAILABLE'],
+  ['http_400', 'PROVIDER_REQUEST'],
+  ['failed', 'RUN_FAILED'],
 ])
+/** The sentence for an error code, or undefined if the code is not from this package. */
+export function explainError(code: string, request: string, acted = false) {
+  if (code === 'BUSY')
+    return localize(
+      request,
+      '上一轮对话尚未结束，请稍后重试。',
+      'The previous turn has not finished. Try again later.',
+    )
+  if (code === 'BEING_BUDGET')
+    return localize(
+      request,
+      'Being 对话额度不足，请在终端检查余额。',
+      'This Being is out of conversation allowance. Check its balance in the terminal.',
+    )
+  if (code === 'BODY_UNAVAILABLE')
+    return localize(
+      request,
+      '无法打开本机工作区，请检查 Body 权限和服务启动目录。',
+      'Could not open the workspace. Check the Body access and the directory of this service.',
+    )
+  for (const [cause, known] of causes)
+    if (known === code) return explainFailure(cause, request, acted)
+  return undefined
+}
+// Tools without side effects. Anything else may have changed something when a turn fails.
+const reads = new Set(['fs.read', 'memory.read', 'introspect', 'context.recall'])
+
 // Same owner, key, limits and review policy as the Friday Being CLI.
 // Nothing in this adapter edits a ChatInput or executes a proposed tool.
 function connectBeing(
@@ -156,13 +205,21 @@ function connectBeing(
     signal: AbortSignal,
   ): Promise<Reply> {
     if (!config) throw Error('MISSING_PROVIDER')
-    if (person.balance().pending) return { type: 'error', code: 'BUSY' }
+    let acted = false
+    function fail(code: string): Reply {
+      const text = explainError(code, user, acted)!
+      return { type: 'error', code, text, ...(!acted && { retry: true as const }) }
+    }
+    if (person.balance().pending) return fail('BUSY')
     current = session
     resources.add(person.release)
     const provider = actor!
     let steps = 0,
       action = '',
+      open = false,
       code = 'RUN_FAILED'
+    const title = (name: string) =>
+      name === 'introspect' ? { title: localize(user, '内省', 'Introspection') } : {}
     const counted: ModelProvider = {
       generate(input, request) {
         // Condensing is part of a step, not a step of its own.
@@ -178,9 +235,10 @@ function connectBeing(
         if (event.type === 'reasoning.delta') emit({ type: 'reasoning', text: event.text })
         if (event.type === 'text.delta' && event.text !== '')
           emit({ type: 'text', text: event.text })
+        if (event.type === 'system') emit({ type: 'system', text: event.text })
         if (event.type === 'error')
           code =
-            providerErrors.get(event.code) ??
+            causes.get(event.code) ??
             (event.code.startsWith('http_5') ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_REQUEST')
         if (event.type === 'completed' && event.reply.kind === 'tool') {
           const { name, args } = event.reply.action
@@ -188,14 +246,18 @@ function connectBeing(
           emit({
             type: 'tool',
             name,
+            ...title(name),
             args: Object.fromEntries(
               Object.entries(args).filter(([, value]) => typeof value === 'string'),
             ),
             id: action,
           })
+          open = !reads.has(name)
         }
       },
       onToolResult({ name }, result, failed) {
+        acted ||= open
+        open = false
         emit({ type: 'result', id: action, name, result, ...(failed && { failed }) })
       },
     }
@@ -211,7 +273,13 @@ function connectBeing(
         signal.addEventListener('abort', cancel, { once: true })
         try {
           signal.throwIfAborted()
-          emit({ type: 'approval', name, args, id: action })
+          const local = name === 'sandbox.exec' && (args.body ?? 'local') === 'local'
+          const note = localize(
+            user,
+            '本机终端，命令可访问工作区之外的文件',
+            'Terminal on this computer. Commands can reach files outside the workspace',
+          )
+          emit({ type: 'approval', name, args, id: action, ...(local && { note }) })
         } catch {
           cancel()
         }
@@ -220,7 +288,7 @@ function connectBeing(
     try {
       access = person.access(session, review)
     } catch {
-      return { type: 'error', code: 'BODY_UNAVAILABLE' }
+      return fail('BODY_UNAVAILABLE')
     }
     const result = await person.send(
       { user, session, domain, event: randomUUID(), audience: 'owner' },
@@ -232,19 +300,11 @@ function connectBeing(
     if (result.status === 'unsettled') person.hold(result.event)
     if (result.status === 'completed')
       return { type: 'done', steps, used: result.usage, output: result.output }
-    const failure =
-      result.status === 'failed'
-        ? {
-            denied: 'DENIED',
-            step_limit_reached: 'STEP_LIMIT_REACHED',
-            budget_exhausted: 'BUDGET_EXHAUSTED',
-            CONTEXT_LIMIT: 'CONTEXT_LIMIT',
-          }[result.output]
-        : undefined
-    return {
-      type: 'error',
-      code: failure ?? (result.status === 'deferred' ? 'BEING_BUDGET' : code),
-    }
+    if (result.status === 'deferred') return fail('BEING_BUDGET')
+    if (result.status === 'failed') code = causes.get(result.output) ?? code
+    // A declined action never ran. After any other failure its outcome is unknown.
+    if (code !== 'DENIED') acted ||= open
+    return fail(code)
   }
   return {
     get tools() {
