@@ -570,7 +570,15 @@ test('a long run of real tool results finishes, condensing history without showi
   })
   const events = emit.mock.calls.map(([event]) => event)
   expect(events.filter((e) => e.type === 'result')).toHaveLength(22)
-  expect(events.some((e) => e.type === 'compacting')).toBe(true)
+  // The agent's notice is plain text and follows the result that filled the context.
+  const at = events.findIndex(
+    (e) => e.text === 'This conversation is long. Condensing older content…',
+  )
+  expect(events[at - 1]!.type).toBe('result')
+  expect(events.slice(at + 1, at + 3)).toEqual([
+    { type: 'text', text: '\n\n' },
+    { type: 'thinking' },
+  ])
   expect(JSON.stringify(events)).not.toContain('SUMMARY TEXT')
   const last = String(transport.mock.lastCall![1]!.body)
   expect(last).toContain('SUMMARY TEXT')
@@ -582,47 +590,6 @@ test('a long run of real tool results finishes, condensing history without showi
   await p.send('one', 'new', emit, signal)
   expect(String(transport.mock.lastCall![1]!.body)).not.toContain('SUMMARY TEXT')
   await p.drain()
-})
-
-test('a slow summary keeps reporting, and stops once the listener has gone', async () => {
-  vi.useFakeTimers()
-  try {
-    const { connect, transport } = fixture({
-      FRIDAY_BEING_CRITIC_TOKENS: '0',
-      FRIDAY_BEING_CONTEXT: '9000',
-    })
-    let open = () => {}
-    transport.mockImplementation((_, init) =>
-      isSummary(init)
-        ? new Promise((resolve) => (open = () => resolve(answer('note'))))
-        : Promise.resolve(answer('z'.repeat(1200))),
-    )
-    const p = connect()
-    const beats = vi.fn()
-    let gone = false
-    const emit = (event: { type: string }) => {
-      if (event.type !== 'compacting') return
-      if (gone) throw Error('closed')
-      beats()
-    }
-    let turn = p.send('one', 'q'.repeat(1200), emit, signal)
-    while (!beats.mock.calls.length) {
-      const done = await Promise.race([
-        turn.then(() => true),
-        vi.waitFor(() => expect(beats).toHaveBeenCalled()).then(() => false),
-      ])
-      if (done) turn = p.send('one', 'q'.repeat(1200), emit, signal)
-    }
-    await vi.advanceTimersByTimeAsync(30000)
-    expect(beats).toHaveBeenCalledTimes(4)
-    gone = true
-    await vi.advanceTimersByTimeAsync(20000)
-    expect(vi.getTimerCount()).toBe(0)
-    open()
-    expect(await turn).toMatchObject({ type: 'done' })
-  } finally {
-    vi.useRealTimers()
-  }
 })
 
 test('a message that cannot fit is reported as a full context', async () => {

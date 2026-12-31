@@ -34,7 +34,7 @@ Each session and audience has its own stored conversation. Friday Agent [condens
 - **Retraction** — Forgetting a source, correcting a memory or changing team access erases every stored conversation of that individual in the same transaction. A summary could otherwise repeat the withdrawn text. A turn still in progress is invalidated. Learning a new fact keeps all conversations.
 - **Ending one** — Call `person.endSession(session)` or `connection.endSession(session)` when the owner deletes a conversation. Learned memories stay. The terminal cannot resume a conversation, so it ends its own on exit.
 - **Size** — `context` sets the space in UTF-16 units. `openBeing` defaults to 24,576. The personal host uses 96,000. Set `FRIDAY_BEING_CONTEXT` lower for a model with a small window.
-- **Display** — `connection.send` emits `{ type: 'compacting' }` while a summary is written and repeats it every ten seconds. The summary text is never emitted. A message that cannot fit returns `CONTEXT_LIMIT`.
+- **Display** — While a summary is written, Friday Agent says so in ordinary text. `connection.send` forwards it as a normal `text` event, so a client needs no special handling. The summary itself is never emitted. A message that cannot fit returns `CONTEXT_LIMIT`.
 
 ## macOS Keychain
 

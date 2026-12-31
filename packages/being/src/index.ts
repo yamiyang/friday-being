@@ -7,6 +7,7 @@ import {
   type BodyGrantSet,
   type Action,
   type ModelProvider,
+  type RunOptions,
   type Plugin,
   type State,
 } from 'fridai-sdk'
@@ -51,6 +52,8 @@ export interface BodyAccess {
   grant: BodyGrant | BodyGrantSet
   review?: (action: Action) => Promise<boolean>
 }
+/** The agent's live output, for a host that displays it. */
+export type Display = Pick<RunOptions, 'onEvent' | 'onToolResult'>
 export interface Turn extends View {
   domain?: string
   user: string
@@ -149,6 +152,7 @@ export function openBeing(
     activity: Activity,
     signal?: AbortSignal,
     access?: BodyAccess,
+    display?: Display,
   ): Promise<Outcome> {
     if (signal?.aborted) return { status: 'cancelled', usage: 0 } as const
     if (audience !== 'owner' && audience !== 'team') throw Error('INVALID_VIEW')
@@ -285,7 +289,9 @@ export function openBeing(
           outstanding = false
           usage += e.usage
         }
+        display?.onEvent?.(e)
       },
+      onToolResult: display?.onToolResult,
       onCompaction(e) {
         if (e.type !== 'usage') return
         outstanding = false
@@ -424,8 +430,13 @@ export function openBeing(
       requireIdle()
       account.settle(event, used)
     },
-    send: (turn: Turn, provider: ModelProvider, signal?: AbortSignal, access?: BodyAccess) =>
-      act(turn, provider, 'interactive', signal, access),
+    send: (
+      turn: Turn,
+      provider: ModelProvider,
+      signal?: AbortSignal,
+      access?: BodyAccess,
+      display?: Display,
+    ) => act(turn, provider, 'interactive', signal, access, display),
     maintain: (event: string, provider: ModelProvider) =>
       act(
         {

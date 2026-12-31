@@ -3,7 +3,7 @@ import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies } from './personal.js'
-import type { BodyAccess } from './index.js'
+import type { BodyAccess, Display } from './index.js'
 import {
   openAICompatible,
   type BodyTransfers,
@@ -27,8 +27,6 @@ export interface Provider {
 }
 export type Event =
   | { type: 'thinking' }
-  /** Old history is being condensed. Repeats while the request is open. */
-  | { type: 'compacting' }
   | { type: 'text' | 'reasoning'; text: string }
   | { type: 'tool' | 'approval'; name: string; id: string; args: Record<string, string> }
   | { type: 'result'; name: string; id: string; result: string; failed?: true }
@@ -165,41 +163,18 @@ function connectBeing(
     let steps = 0,
       action = '',
       code = 'RUN_FAILED'
-    // Summary text belongs to the engine. The host only learns that work continues,
-    // often enough that a silent provider is not mistaken for a stalled stream.
-    async function* condense(events: ReturnType<ModelProvider['generate']>) {
-      const beat = () => {
-        try {
-          emit({ type: 'compacting' })
-        } catch {
-          clearInterval(timer)
+    const counted: ModelProvider = {
+      generate(input, request) {
+        // Condensing is part of a step, not a step of its own.
+        if (!input.purpose) {
+          steps++
+          emit({ type: 'thinking' })
         }
-      }
-      const timer = setInterval(beat, 10000)
-      beat()
-      try {
-        yield* events
-      } finally {
-        clearInterval(timer)
-      }
+        return provider.generate(input, request)
+      },
     }
-    const visible: ModelProvider = {
-      generate: (input, request) =>
-        input.purpose ? condense(provider.generate(input, request)) : show(input, request),
-    }
-    async function* show(...[input, request]: Parameters<ModelProvider['generate']>) {
-      const prior = input.history.at(-1)
-      if (prior)
-        emit({
-          type: 'result',
-          id: action,
-          name: prior.action.name,
-          result: prior.result,
-          ...(prior.failed && { failed: true as const }),
-        })
-      steps++
-      emit({ type: 'thinking' })
-      for await (const event of provider.generate(input, request)) {
+    const display: Display = {
+      onEvent(event) {
         if (event.type === 'reasoning.delta') emit({ type: 'reasoning', text: event.text })
         if (event.type === 'text.delta' && event.text !== '')
           emit({ type: 'text', text: event.text })
@@ -219,8 +194,10 @@ function connectBeing(
             id: action,
           })
         }
-        yield event
-      }
+      },
+      onToolResult({ name }, result, failed) {
+        emit({ type: 'result', id: action, name, result, ...(failed && { failed }) })
+      },
     }
     const review: BodyAccess['review'] = ({ name, args }) =>
       new Promise<boolean>((resolve) => {
@@ -247,9 +224,10 @@ function connectBeing(
     }
     const result = await person.send(
       { user, session, domain, event: randomUUID(), audience: 'owner' },
-      visible,
+      counted,
       signal,
       access,
+      display,
     )
     if (result.status === 'unsettled') person.hold(result.event)
     if (result.status === 'completed')
