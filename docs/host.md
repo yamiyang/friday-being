@@ -24,7 +24,7 @@ Call `library.open(identity, provider)` for a connection. Read `connection.tools
 
 Opening an identity for inspection never grants file access. A new conversation replaces the previous grant. Use `FRIDAY_LOCAL_EXEC=0` to disable commands or `FRIDAY_BEING_BODY=none` to omit the workspace.
 
-`library.bodies` passes through Friday Agent's [transfer interface](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#transfer-localbody-to-an-agent). Call `bodies.inspect(name)` to read what one individual may do and `bodies.transfer(name, relationship, hours?)` to change it. Agent saves the choice, applies expiry and issues or revokes grants. Being adds only the individual's identity and the host opt-outs. Transfer access only for an explicit choice by the authenticated owner and never expose it to the model. See the [modes](cli.md#change-what-friday-may-do).
+`library.bodies` passes through Friday Agent's [transfer interface](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#transfer-bodies-to-an-agent). Call `bodies.list(name)` to read every Body and what one individual may do with it. `bodies.transfer(name, relationship, hours?, body?)` changes one, and the Body defaults to `local`. Agent saves the choice, applies expiry and issues or revokes grants. Being adds only the individual's identity and the host opt-outs. Transfer access only for an explicit choice by the authenticated owner and never expose it to the model. See the [modes](cli.md#change-what-friday-may-do).
 
 ## macOS Keychain
 

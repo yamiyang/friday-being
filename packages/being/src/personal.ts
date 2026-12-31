@@ -1,18 +1,19 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { localBodyTransfers, type LocalBodyTransfers, type ModelProvider } from 'fridai-sdk'
+import { bodyTransfers, type BodyTransfers, type ModelProvider } from 'fridai-sdk'
 import { openBeing, type BodyAccess, type Identity } from './index.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
 
-// Agent owns the transfer of LocalBody. Being only supplies this host's settings.
+// Agent owns the transfer of every Body. Being only supplies this host's settings.
 export function personalBodies(
   home: string,
   env: NodeJS.ProcessEnv,
   root: string,
   now: () => number,
 ) {
-  return localBodyTransfers({
+  return bodyTransfers({
     home,
     root,
+    env,
     now,
     exec: (env.FRIDAY_LOCAL_EXEC ?? '1') === '1',
     enabled: env.FRIDAY_BEING_BODY !== 'none',
@@ -25,7 +26,7 @@ export function openPersonal(
   db: DatabaseSync,
   identity: Identity,
   env: NodeJS.ProcessEnv,
-  bodies: LocalBodyTransfers,
+  bodies: BodyTransfers,
   now: () => number,
   reviewer?: ModelProvider,
   mode?: string,
@@ -48,9 +49,9 @@ export function openPersonal(
   return {
     ...person,
     scope,
-    shared: body !== undefined && bodies.inspect(identity.name).available,
-    lent: () => body?.policy(),
-    release: () => body?.release(),
+    // Undefined when the host opted out, empty when the owner lent nothing.
+    lent: () => (env.FRIDAY_BEING_BODY === 'none' ? undefined : body?.active()),
+    release: async () => body?.release(),
     access(session: string, review: BodyAccess['review']): BodyAccess | undefined {
       const grant = body?.grant(session)
       return grant && { grant, review }

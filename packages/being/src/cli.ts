@@ -128,7 +128,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
     host.output.write(help)
     return 2
   }
-  let release: (() => void) | undefined
+  let release: (() => Promise<void>) | undefined
   let db: DatabaseSync | undefined
   let drain: (() => Promise<void>) | undefined
   let error = 'Cannot open the personal SQLite store.'
@@ -310,30 +310,47 @@ export async function main(argv: string[], host: Host): Promise<number> {
       return new Promise<boolean>((resolve) => {
         const closed = () => resolve(false)
         reader.once('close', closed)
-        reader.question('Approve LocalBody ' + action.name + ' ' + args + '? [y/N] ', (answer) => {
-          reader.off('close', closed)
-          resolve(/^(y|yes)$/i.test(answer.trim()))
-        })
+        reader.question(
+          'Approve ' +
+            (action.args.body ? '' : 'LocalBody ') +
+            action.name +
+            ' ' +
+            args +
+            '? [y/N] ',
+          (answer) => {
+            reader.off('close', closed)
+            resolve(/^(y|yes)$/i.test(answer.trim()))
+          },
+        )
       })
     }
     try {
       if (command === 'run') return await send(arg!)
       const lent = person.lent()
-      print(
-        lent
-          ? 'LocalBody (' +
-              lent.relationship +
-              ' · current directory' +
-              (lent.relationship === 'borrowed'
-                ? ' · until ' + new Date(lent.expiresAt).toISOString()
-                : '') +
-              ') · host commands are not sandboxed' +
-              (mode === '--trust' ? ' · FULL TRUST' : '')
-          : person.shared
-            ? 'No Body · the LocalBody lease has ended · change it with friday body mode --being ' +
-              JSON.stringify(name)
+      const trusted = mode === '--trust' ? ' · FULL TRUST' : ''
+      for (const { name: body, policy, type } of lent ?? []) {
+        const until =
+          policy!.relationship === 'borrowed'
+            ? ' · until ' + new Date(policy!.expiresAt).toISOString()
+            : ''
+        print(
+          type === 'local'
+            ? 'LocalBody (' +
+                policy!.relationship +
+                ' · current directory' +
+                until +
+                ') · host commands are not sandboxed' +
+                trusted
+            : 'Body ' + body + ' (' + policy!.relationship + ' · ' + type + until + ')' + trusted,
+        )
+      }
+      if (!lent?.length)
+        print(
+          lent
+            ? 'No Body · nothing is lent or the lease has ended · change it with friday body mode --being ' +
+                JSON.stringify(name)
             : 'No Body',
-      )
+        )
       print('Friday Being · ' + JSON.stringify(name) + ' · private memory on')
       print('Available output tokens: ' + person.balance().interactive)
       print(
@@ -390,7 +407,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
     )
     return 2
   } finally {
-    release?.()
+    await release?.()
     await drain?.()
     db?.close()
   }

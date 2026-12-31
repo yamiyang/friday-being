@@ -7,7 +7,13 @@ const scope = { tenant: 'org', owner: 'me', id: 'Friday' }
 const turn = { event: 'first', session: 'chat', user: 'receipt', audience: 'owner' } as const
 function fixture() {
   const db = new DatabaseSync(':memory:')
-  const a = openBeing(db, { scope, teamNotes, now: () => 1000, allowance: { interactive: 10000 }, steps: 3 })
+  const a = openBeing(db, {
+    scope,
+    teamNotes,
+    now: () => 1000,
+    allowance: { interactive: 10000 },
+    steps: 3,
+  })
   function add(id: string, label: string, status: 'claim' | 'uncertain' | 'verified' = 'claim') {
     a.record({
       id,

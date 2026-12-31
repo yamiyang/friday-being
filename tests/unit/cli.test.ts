@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openBeing } from '../../packages/being/src/index.js'
+import { personalBodies } from '../../packages/being/src/personal.js'
 import { test, expect, vi, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -786,4 +787,18 @@ test('an ended lease chats without a Body and an unreadable mode stops', async (
   const broken = await run(['run', 'hi'])
   expect(broken).toMatchObject({ code: 2, output: expect.stringContaining('friday body mode') })
   expect((await run(['run', '--no-body', 'hi'])).code).toBe(0)
+})
+test('the terminal names every lent Body and warns when nothing is lent', async () => {
+  const { home, run } = session()
+  const vars = { ...env, FRIDAY_BODY_URL: 'https://body.example' }
+  const { transfer } = personalBodies(home, vars, home, () => 0)
+  transfer('Friday', 'borrowed', 1, 'remote')
+  const both = (await run([], vars, '/exit\n')).output
+  expect(both).toContain('LocalBody (shared')
+  expect(both).toContain('Body remote (borrowed · remote · until 1970-01-01T01:00:00.000Z)')
+  transfer('Friday', 'none')
+  transfer('Friday', 'none', undefined, 'remote')
+  expect((await run([], vars, '/exit\n')).output).toContain('No Body · nothing is lent')
+  const closed = { ...vars, FRIDAY_BEING_BODY: 'none' }
+  expect((await run([], closed, '/exit\n')).output).toMatch(/^No Body$/m)
 })

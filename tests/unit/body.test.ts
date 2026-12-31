@@ -10,7 +10,12 @@ const action = { name: 'fs.write', args: { path: 'package.json', content: '{}' }
 const write = () => ({ kind: 'tool' as const, action })
 function setup() {
   const db = new DatabaseSync(':memory:')
-  const options = { scope, now: () => 1, allowance: { interactive: 2048, maintenance: 512 }, steps: 3 }
+  const options = {
+    scope,
+    now: () => 1,
+    allowance: { interactive: 2048, maintenance: 512 },
+    steps: 3,
+  }
   const person = openBeing(db, options)
   const calls: BodyRequest[] = []
   const body: Body = {

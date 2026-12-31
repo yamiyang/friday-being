@@ -9,7 +9,12 @@ const look = () => ({ kind: 'tool', action: { name: 'introspect', args: {} } }) 
 function fixture() {
   const db = new DatabaseSync(':memory:')
   let now = 100
-  const options = { scope, now: () => now, allowance: { interactive: 10000, maintenance: 500 }, steps: 3 }
+  const options = {
+    scope,
+    now: () => now,
+    allowance: { interactive: 10000, maintenance: 500 },
+    steps: 3,
+  }
   const a = openBeing(db, options)
   return {
     db,

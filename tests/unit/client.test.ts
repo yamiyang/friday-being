@@ -372,6 +372,8 @@ test('the saved mode reaches an open conversation on its next message', async ()
   const { home, library, connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
   const p = connect()
   expect(library.bodies.inspect('River')).toEqual({
+    name: 'local',
+    type: 'local',
     available: true,
     terminal: true,
     root: home,
@@ -468,6 +470,48 @@ test('lending to one Being never changes what another may do', async () => {
   expect(await edit(alex)).toBe(true)
   expect(existsSync(join(home, 'package.json'))).toBe(true)
 })
+test('one conversation uses each lent Body with its own permission', async () => {
+  const scope = { tenant: 't', workspace: 'w', principal: 'p', session: 's' }
+  const id = 'docker@1:00000000-0000-4000-8000-000000000000'
+  const actions: any[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_: string, init: RequestInit) => {
+      const { method, data } = JSON.parse(String(init.body))
+      if (method === 'connect') return Response.json({ id, tools: ['fs.read', 'fs.write'] })
+      actions.push(data.action.args)
+      return Response.json({ executionId: data.executionId, status: 'completed', result: 'saved' })
+    }),
+  )
+  clean.push(() => vi.unstubAllGlobals())
+  const { home, library, connect, transport } = fixture({
+    FRIDAY_BEING_CRITIC_TOKENS: '0',
+    FRIDAY_BODY_URL: 'https://body.example',
+    FRIDAY_BODY_TOKEN: 'a'.repeat(36),
+    FRIDAY_BODY_SCOPE: JSON.stringify(scope),
+  })
+  const mine = () => library.bodies.list('River').filter((body) => body.active)
+  expect(mine().map((body) => body.name)).toEqual(['local'])
+  library.bodies.transfer('River', 'private', undefined, 'remote')
+  expect(mine().map((body) => body.name)).toEqual(['local', 'remote'])
+  const p = connect()
+  const args = { path: 'package.json', content: '{}' }
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { body: 'remote', ...args }))
+    .mockResolvedValueOnce(tool('fs_write', { body: 'local', ...args }))
+    .mockResolvedValueOnce(answer())
+  const approvals: any[] = []
+  const emit = (event: any) => {
+    if (event.type !== 'approval') return
+    approvals.push(event.args)
+    queueMicrotask(() => p.approve('one', event.id, true))
+  }
+  expect(await p.send('one', 'edit both', emit, signal)).toMatchObject({ type: 'done' })
+  expect(approvals).toEqual([{ body: 'local', ...args }])
+  expect(actions).toEqual([args])
+  expect(readFileSync(join(home, 'package.json'), 'utf8')).toBe('{}')
+  await p.drain()
+})
 test('opening without a body offers no workspace tools and records no transfer', () => {
   const home = mkdtempSync(join(tmpdir(), 'being-no-body-'))
   clean.push(() => rmSync(home, { recursive: true, force: true }))
@@ -476,7 +520,6 @@ test('opening without a body offers no workspace tools and records no transfer',
   const bodies = personalBodies(home, {}, home, Date.now)
   const person = openPersonal(db, identity, {}, bodies, Date.now, undefined, '--no-body')
   expect(person.tools()).toEqual(['memory.read', 'memory.remember', 'introspect'])
-  expect(person.shared).toBe(false)
   expect(person.lent()).toBeUndefined()
   expect(existsSync(join(home, '.friday'))).toBe(false)
 })

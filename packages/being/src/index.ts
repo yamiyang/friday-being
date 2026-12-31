@@ -4,6 +4,7 @@ import {
   createFriday,
   ToolFailure,
   type BodyGrant,
+  type BodyGrantSet,
   type Action,
   type ModelProvider,
   type Plugin,
@@ -44,7 +45,7 @@ export interface Options {
 }
 // Kept outside Turn so serialized chat input can never confer host authority.
 export interface BodyAccess {
-  grant: BodyGrant
+  grant: BodyGrant | BodyGrantSet
   review?: (action: Action) => Promise<boolean>
 }
 export interface Turn extends View {
@@ -430,6 +431,7 @@ export {
 export {
   createBodyAuthority,
   type BodyGrant,
+  type BodyGrantSet,
   type FridayOptions,
   type Body,
   type BodyRequest,

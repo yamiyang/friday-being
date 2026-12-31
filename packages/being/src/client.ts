@@ -6,7 +6,7 @@ import { openPersonal, personalBodies } from './personal.js'
 import type { BodyAccess } from './index.js'
 import {
   openAICompatible,
-  type LocalBodyTransfers,
+  type BodyTransfers,
   type ModelProvider,
   type CompatibleOptions,
 } from 'fridai-sdk'
@@ -56,16 +56,16 @@ export function openLibrary(home: string, env: NodeJS.ProcessEnv, cwd = resolve(
       )
       .all() as unknown as Identity[]
   }
-  const resources = new Set<() => void>()
+  const resources = new Set<() => Promise<void>>()
   const bodies = personalBodies(home, env, cwd, Date.now)
   return {
     list,
     // The owner's Agent interface, passed through unchanged.
-    bodies: { inspect: bodies.inspect, transfer: bodies.transfer },
+    bodies: { list: bodies.list, inspect: bodies.inspect, transfer: bodies.transfer },
     open: (identity: Identity, config?: Provider) =>
       connectBeing(db, identity, env, bodies, resources, config),
     close: () => {
-      for (const release of resources) release()
+      for (const release of resources) void release()
       resources.clear()
       db.close()
     },
@@ -87,8 +87,8 @@ function connectBeing(
   db: DatabaseSync,
   identity: Identity,
   env: NodeJS.ProcessEnv,
-  bodies: LocalBodyTransfers,
-  resources: Set<() => void>,
+  bodies: BodyTransfers,
+  resources: Set<() => Promise<void>>,
   config?: Provider,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
@@ -253,9 +253,9 @@ function connectBeing(
     send,
     inspect,
     drain: async () => {
-      person.release()
+      const released = person.release()
       resources.delete(person.release)
-      await person.drain()
+      await Promise.all([released, person.drain()])
     },
     busy: () => person.balance().pending !== null,
     viewing: (session: string) => current === session,

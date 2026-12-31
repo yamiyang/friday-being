@@ -21,7 +21,7 @@ The [personal host](host.md) allows the model to save private claims. It sends m
 
 ## Shared LocalBody
 
-The personal CLI and Friday Chat both use this policy. Start in a trusted directory. The CLI shares the current directory with the selected individual for this invocation. Files persist. The host releases the grant on exit. The CLI uses its own current directory even if Friday Agent has a saved remote destination.
+The personal CLI and Friday Chat both use this policy. Start in a trusted directory. The CLI shares the current directory with the selected individual for this invocation. Files persist. The host releases the grant on exit. The target selected with `friday body use` applies to Friday Agent only.
 
 ```sh
 friday-being
@@ -42,9 +42,13 @@ You own this computer and lend it to each Being separately. Shared is the defaul
 friday body mode private --being River
 friday body mode borrowed --hours 8 --being River
 friday body mode shared --being River
+friday body mode shared --being River --body build
+friday body mode none --being River --body build
 ```
 
 `private` gives that Being full trust. File changes and host commands run without confirmation. `borrowed` asks before each action and ends after 1 to 720 hours. After that the conversation continues with no workspace tools until you choose again. Each Being has its own file in `~/.friday/local-body/`. The command without `--being` changes Friday Agent only. A change applies to the next message and starts a fresh context window. Long-term memory is unaffected.
+
+A Being can use several Bodies in one conversation. Add `--body NAME` to lend any entry from `friday body list`, such as an SSH host. Everything except LocalBody starts at `none`. Each call names its Body and follows that Body's own mode. Set `FRIDAY_BODY_EXEC=1` to offer a terminal on the others. They connect on first use and their files are temporary.
 
 ## Let Friday rest between conversations
 
@@ -107,7 +111,7 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ```sh
 pnpm pack:cli
-npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.7.tgz
+npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.8.tgz
 friday-being chat
 friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat

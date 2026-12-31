@@ -6,7 +6,14 @@ import { script, directory, read } from '../script.js'
 
 const scope = { tenant: 'acme', owner: 'yami', id: 'a' }
 const identity = { name: 'Alice', gender: 'female', persona: 'confidential role' }
-const options = { identity, scope, teamNotes, now: () => 42, allowance: { interactive: 1000 }, steps: 3 }
+const options = {
+  identity,
+  scope,
+  teamNotes,
+  now: () => 42,
+  allowance: { interactive: 1000 },
+  steps: 3,
+}
 const turn = { event: 'q1', audience: 'owner', session: 'first', user: 'receipt' } as const
 const note = {
   id: 'incident',
