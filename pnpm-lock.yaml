@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       fridai-sdk:
-        specifier: file:vendor/fridai-sdk-3.3.0-alpha.0.tgz
-        version: file:vendor/fridai-sdk-3.3.0-alpha.0.tgz
+        specifier: file:vendor/fridai-sdk-3.3.0-alpha.1.tgz
+        version: file:vendor/fridai-sdk-3.3.0-alpha.1.tgz
     devDependencies:
       '@types/node':
         specifier: 22.18.0
@@ -252,9 +252,9 @@ packages:
       picomatch:
         optional: true
 
-  fridai-sdk@file:vendor/fridai-sdk-3.3.0-alpha.0.tgz:
-    resolution: {integrity: sha512-o08KcJmdF217ppdvHynYeHLlDNxk2d8jg02uutydqwyyLLkLeFSa4Dggp+y6tEAUY0aHP2jYaVQiLfkOt5Yc8Q==, tarball: file:vendor/fridai-sdk-3.3.0-alpha.0.tgz}
-    version: 3.3.0-alpha.0
+  fridai-sdk@file:vendor/fridai-sdk-3.3.0-alpha.1.tgz:
+    resolution: {integrity: sha512-SzCpkuPhTgzbsjI/Hj6aoEqhdjze6OpZOHeJmR3wxR37YUGVLwS/4uWowmDDo4rl9hV7WuTd8C2oKmDH0DBZvw==, tarball: file:vendor/fridai-sdk-3.3.0-alpha.1.tgz}
+    version: 3.3.0-alpha.1
     engines: {node: '>=22.18'}
 
   fsevents@2.3.3:
@@ -653,7 +653,7 @@ snapshots:
     optionalDependencies:
       picomatch: 4.0.7
 
-  fridai-sdk@file:vendor/fridai-sdk-3.3.0-alpha.0.tgz: {}
+  fridai-sdk@file:vendor/fridai-sdk-3.3.0-alpha.1.tgz: {}
 
   fsevents@2.3.3:
     optional: true

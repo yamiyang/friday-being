@@ -8,6 +8,7 @@ import {
   type Channel,
   type ChannelPort,
   type ConnectOptions,
+  type Event,
   type Person,
 } from '../../packages/being/src/client.js'
 
@@ -175,6 +176,47 @@ test('the owner reaches contacts from the desktop after an approval', async () =
   expect(seen(transport, 1)).toContain('hello from bob')
 })
 
+test('the owner sees who gets a message and who else can read it', async () => {
+  const { being, transport, options } = setup({ FRIDAY_BEING_BODY: 'none' })
+  const web: Channel = { ...options.channels[0]!, name: 'web', endToEnd: false }
+  const eve: Person = { id: 'eve', name: 'Eve', kind: 'agent', channel: 'web', plaintext: true }
+  const contacts = () => [boss, bob, eve]
+  await being.connect({ ...options, contacts, channels: [...options.channels, web] })
+  const notes: unknown[] = []
+  for (const to of ['bob', 'eve', 'nobody']) {
+    transport.mockResolvedValueOnce(tool({ name: 'contact_send', args: { to, text: 'hi' } }))
+    const emit = (event: Event) => {
+      if (event.type !== 'approval') return
+      notes.push(event.note)
+      being.approve('s', event.id, false)
+    }
+    await being.send('s', 'greet ' + to, emit, never)
+  }
+  expect(notes).toEqual([
+    'To Bob. End-to-end encrypted.',
+    'To Eve. The operator of this agent can read it.',
+    undefined,
+  ])
+})
+
+test('only a message that may have been sent rules out another try', async () => {
+  const { being, transport, options } = setup({ FRIDAY_BEING_BODY: 'none' })
+  await being.connect(options)
+  for (const [name, args, retry] of [
+    ['contact_list', {}, true],
+    ['contact_check', { to: 'bob', task: 't' }, true],
+    ['contact_send', { to: 'bob', text: 'hi' }, undefined],
+  ] as const) {
+    transport.mockResolvedValueOnce(tool({ name, args })).mockRejectedValueOnce(Error('offline'))
+    const allow = (event: Event) => {
+      if (event.type === 'approval') being.approve('s', event.id, true)
+    }
+    const reply = await being.send('s', name, allow, never)
+    expect(reply, name).toMatchObject({ type: 'error', code: 'PROVIDER_NETWORK' })
+    expect((reply as { retry?: true }).retry, name).toBe(retry)
+  }
+})
+
 test('the owner and a contact take turns instead of failing', async () => {
   const { being, transport, options, hear } = setup()
   await being.connect(options)
@@ -188,7 +230,10 @@ test('the owner and a contact take turns instead of failing', async () => {
   expect(being.busy()).toBe(false)
   const own = being.send('s', 'two', () => {}, never)
   expect(being.busy()).toBe(true)
-  expect(await being.send('s2', 'three', () => {}, never)).toEqual({ type: 'error', code: 'BUSY' })
+  expect(await being.send('s2', 'three', () => {}, never)).toMatchObject({
+    code: 'BUSY',
+    retry: true,
+  })
   expect(transport).toHaveBeenCalledOnce()
   answer(text('first'))
   expect((await guest).text).toBe('first')

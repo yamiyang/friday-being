@@ -79,13 +79,3 @@ test('the number of recent tasks is counted for each contact', async () => {
   expect(tasks.started('bob', 101)).toBe(1)
   expect(tasks.started('nobody', 0)).toBe(0)
 })
-
-test('recent finished tasks of one context come back in order', async () => {
-  const tasks = durableTasks(new DatabaseSync(':memory:'), 'a', () => 1)
-  for (const id of ['1', '2', '3']) await tasks.save('bob', make(id))
-  await tasks.save('bob', { ...make('4'), contextId: 'other' })
-  await tasks.save('bob', make('5', 'TASK_STATE_FAILED'))
-  await tasks.save('eve', make('6'))
-  expect(tasks.recent('bob', 'c', 2).map((t) => t.id)).toEqual(['2', '3'])
-  expect(tasks.recent('bob', 'c', 9).map((t) => t.id)).toEqual(['1', '2', '3'])
-})

@@ -73,16 +73,22 @@ test('peers never see the conversation of the owner or of each other', async () 
     { audience: 'owner', session: 'desk', user: 'again', event: '4' },
     model.provider,
   )
-  for (const input of model.inputs) expect(input.previous).toEqual([])
+  const own = [{ user: 'my-plan', assistant: 'a' }]
+  expect(model.inputs.map(({ previous }) => previous)).toEqual([[], [], [], own])
   model.verify()
 })
 
-test('a host can restore the earlier turns of one conversation', async () => {
-  const { person } = setup()
-  const model = script('second')
-  const history = [{ user: 'one', assistant: 'first' }]
-  await person.send({ ...peer, user: 'two', event: 'e' }, model.provider, undefined, { history })
-  expect(model.inputs[0]!.previous).toEqual(history)
+test('a conversation with a peer continues after a restart until its text must go', async () => {
+  const { db, person } = setup()
+  const model = script('first', 'second', 'third')
+  await person.send({ ...peer, user: 'one', event: '1' }, model.provider)
+  const again = openBeing(db, { scope, identity, now: () => 1, steps: 3 })
+  await again.send({ ...peer, user: 'two', event: '2' }, model.provider)
+  expect(model.inputs[1]!.previous).toEqual([{ user: 'one', assistant: 'first' }])
+  // The owner takes a fact back. Its traces in every conversation go with it.
+  again.forget('note', 1)
+  await again.send({ ...peer, user: 'three', event: '3' }, model.provider)
+  expect(model.inputs[2]!.previous).toEqual([])
   model.verify()
 })
 

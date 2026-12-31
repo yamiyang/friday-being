@@ -66,7 +66,7 @@ All four counters are fully covered in each file. The following are raw covered 
 | Total        |  1372/1372 |  923/923 |   302/302 | 1190/1190 |
 
 - `pnpm controls` checks empty, incomplete, unimported, omitted and stale coverage, plus a passing control.
-- `pnpm test` builds declarations, checks types and runs 249 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
+- `pnpm test` builds declarations, checks types and runs 263 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
 - `pnpm mutate` rejects 77 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation, contact identity, owner consent, channel encryption and turn order.
 - `pnpm pack:cli` installs the archive offline in an isolated directory, runs the actual command with a synthetic streaming gateway and checks memory, interrupted turns, Critic SSE requests and settlement across separate processes.
 

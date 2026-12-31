@@ -13,11 +13,17 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openBeing } from '../../packages/being/src/index.js'
-import { openLibrary, validateProvider } from '../../packages/being/src/client.js'
+import { explainError, openLibrary, validateProvider } from '../../packages/being/src/client.js'
 import { openPersonal, personalBodies } from '../../packages/being/src/personal.js'
 const identity = { name: 'River', gender: '', persona: 'reader' }
 const model = { baseURL: 'https://test.invalid/v1', model: 'test', apiKey: 'fixture' }
 const signal = new AbortController().signal
+const failure = (code: string, text: RegExp, retry = true) => ({
+  type: 'error',
+  code,
+  text: expect.stringMatching(text),
+  ...(retry && { retry: true }),
+})
 const clean: (() => void)[] = []
 afterEach(() => {
   while (clean.length) clean.pop()!()
@@ -113,10 +119,9 @@ test('reports native budget exhaustion without contacting the model', async () =
   })
   db.close()
   expect(library.list()).toEqual([identity])
-  expect(await connect().send('one', 'test', vi.fn(), signal)).toEqual({
-    type: 'error',
-    code: 'BEING_BUDGET',
-  })
+  expect(await connect().send('one', 'test', vi.fn(), signal)).toEqual(
+    failure('BEING_BUDGET', /out of conversation allowance/),
+  )
   expect(transport).not.toHaveBeenCalled()
 })
 test('refuses link redirection', () => {
@@ -128,14 +133,15 @@ test('refuses link redirection', () => {
   expect(() => openLibrary(home, {})).toThrow()
 })
 test.each([
-  [401, 'PROVIDER_AUTH'],
-  [503, 'PROVIDER_UNAVAILABLE'],
-  [409, 'PROVIDER_REQUEST'],
-])('holds only failed native reservations for HTTP %i', async (status, code) => {
+  [401, 'PROVIDER_AUTH', /credentials/],
+  [503, 'PROVIDER_UNAVAILABLE', /unavailable/],
+  [504, 'PROVIDER_TIMEOUT', /too long/],
+  [409, 'PROVIDER_REQUEST', /rejected the request/],
+] as const)('holds only failed native reservations for HTTP %i', async (status, code, text) => {
   const { transport, connect } = fixture()
-  transport.mockResolvedValueOnce(new Response('private', { status: Number(status) }))
+  transport.mockResolvedValueOnce(new Response('private', { status }))
   const p = connect()
-  expect(await p.send('one', 'test', vi.fn(), signal)).toEqual({ type: 'error', code })
+  expect(await p.send('one', 'test', vi.fn(), signal)).toEqual(failure(code, text))
   expect(p.busy()).toBe(false)
 })
 test('forwards SSE deltas, keeps reviewer separate and respects cancellation', async () => {
@@ -248,7 +254,8 @@ test.each(['approve', 'refuse', 'disconnect', 'delivery failure'])(
     expect(p.busy()).toBe(false)
     expect(existsSync(join(home, 'package.json'))).toBe(mode === 'approve')
     if (mode === 'approve') expect(result.type).toBe('done')
-    else if (mode !== 'disconnect') expect(result).toEqual({ type: 'error', code: 'DENIED' })
+    else if (mode !== 'disconnect')
+      expect(result).toEqual(failure('DENIED', /^The action was declined\.$/))
   },
 )
 test('the CLI and owner client respect the same host opt-outs', async () => {
@@ -281,7 +288,7 @@ test('while approval is pending another call cannot replace the session or its o
     signal,
   )
   const id = await approval
-  expect(await p.send('two', 'hello', vi.fn(), signal)).toEqual({ type: 'error', code: 'BUSY' })
+  expect(await p.send('two', 'hello', vi.fn(), signal)).toEqual(failure('BUSY', /has not finished/))
   expect(p.approve('one', id, false)).toBe(true)
   expect((await result).type).toBe('error')
   expect(transport).toHaveBeenCalledOnce()
@@ -355,10 +362,9 @@ test('maps Being step limit exhaustion to a distinct error code', async () => {
   const { transport, connect } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
   transport.mockImplementation(async () => tool('memory_read', { ref: 'memory:directory' }))
   const p = connect()
-  expect(await p.send('one', 'loop', vi.fn(), signal)).toEqual({
-    type: 'error',
-    code: 'STEP_LIMIT_REACHED',
-  })
+  expect(await p.send('one', 'loop', vi.fn(), signal)).toEqual(
+    failure('STEP_LIMIT_REACHED', /step limit/),
+  )
   expect(transport).toHaveBeenCalledTimes(100)
 }, 20000)
 
@@ -432,10 +438,9 @@ test('an unreadable mode closes the workspace until the owner saves another', as
   const p = connect()
   expect(library.bodies.inspect('River').policy).toBeNull()
   expect(p.tools).not.toContain('fs.read')
-  expect(await p.send('one', 'hi', vi.fn(), signal)).toEqual({
-    type: 'error',
-    code: 'BODY_UNAVAILABLE',
-  })
+  expect(await p.send('one', 'hi', vi.fn(), signal)).toEqual(
+    failure('BODY_UNAVAILABLE', /Could not open the workspace/),
+  )
   expect(transport).not.toHaveBeenCalled()
   expect(p.busy()).toBe(false)
   library.bodies.transfer('River', 'shared')
@@ -522,4 +527,143 @@ test('opening without a body offers no workspace tools and records no transfer',
   expect(person.tools()).toEqual(['memory.read', 'memory.remember', 'introspect'])
   expect(person.lent()).toBeUndefined()
   expect(existsSync(join(home, '.friday'))).toBe(false)
+})
+
+const toolCall = (name: string, args: object) =>
+  Response.json({
+    choices: [
+      {
+        finish_reason: 'tool_calls',
+        message: {
+          tool_calls: [
+            {
+              id: crypto.randomUUID(),
+              type: 'function',
+              function: { name, arguments: JSON.stringify(args) },
+            },
+          ],
+        },
+      },
+    ],
+    usage: { completion_tokens: 1, prompt_tokens: 4 },
+  })
+const isSummary = (init?: RequestInit) => String(init!.body).includes('Write a handover note')
+
+test('a long run of real tool results finishes, condensing history without showing the summary', async () => {
+  const { home, library, connect, transport } = fixture({
+    FRIDAY_BEING_CRITIC_TOKENS: '0',
+    FRIDAY_BEING_CONTEXT: '24576',
+  })
+  connect()
+  library.bodies.transfer('River', 'private')
+  // The size pattern of a task that used to stop with a generic failure.
+  const sizes = [2697, 900, 6100, 4800, 350, 8000, 1200, 5200, 3100, 90, 7000]
+  sizes.forEach((size, i) => writeFileSync(join(home, i + '.txt'), 'x'.repeat(size)))
+  let calls = 0
+  transport.mockImplementation(async (_, init) => {
+    if (isSummary(init)) return answer('SUMMARY TEXT')
+    return calls < 22
+      ? toolCall('fs_read', { path: (calls++ % sizes.length) + '.txt' })
+      : answer('finished')
+  })
+  const p = connect()
+  const emit = vi.fn()
+  expect(await p.send('one', 'read everything', emit, signal)).toMatchObject({
+    type: 'done',
+    output: 'finished',
+    steps: 23,
+  })
+  const events = emit.mock.calls.map(([event]) => event)
+  expect(events.filter((e) => e.type === 'result')).toHaveLength(22)
+  // The agent's notice is plain text and follows the result that filled the context.
+  const at = events.findIndex(
+    (e) => e.text === 'This conversation is long. Condensing older content…',
+  )
+  expect(events[at - 1]!.type).toBe('result')
+  expect(events[at]!.type).toBe('system')
+  expect(events[at + 1]).toEqual({ type: 'thinking' })
+  expect(JSON.stringify(events)).not.toContain('SUMMARY TEXT')
+  const last = String(transport.mock.lastCall![1]!.body)
+  expect(last).toContain('SUMMARY TEXT')
+  expect(last.length).toBeLessThan(40000)
+  // The next message continues from the condensed record.
+  await p.send('one', 'and now?', emit, signal)
+  expect(String(transport.mock.lastCall![1]!.body)).toContain('SUMMARY TEXT')
+  p.endSession('one')
+  await p.send('one', 'new', emit, signal)
+  expect(String(transport.mock.lastCall![1]!.body)).not.toContain('SUMMARY TEXT')
+  await p.drain()
+})
+
+test('a message that cannot fit is reported as a full context', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CONTEXT: '4000' })
+  expect(await connect().send('one', 'q'.repeat(4000), vi.fn(), signal)).toEqual(
+    failure('CONTEXT_LIMIT', /does not fit/),
+  )
+  expect(transport).not.toHaveBeenCalled()
+})
+
+test('a failure after a possible action warns the reader and offers no retry', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  const broken = () => new Response('', { status: 503 })
+  transport
+    .mockResolvedValueOnce(toolCall('fs_write', { path: 'a.txt', content: 'a' }))
+    .mockResolvedValueOnce(broken())
+  expect(await p.send('one', '保存', vi.fn(), signal)).toEqual(
+    failure('PROVIDER_UNAVAILABLE', /暂时不可用.*操作可能已执行。请先检查结果。$/, false),
+  )
+  // Reading changes nothing, so sending the message again is safe.
+  transport
+    .mockResolvedValueOnce(toolCall('fs_read', { path: 'a.txt' }))
+    .mockResolvedValueOnce(broken())
+  expect(await p.send('one', '读取', vi.fn(), signal)).toEqual(
+    failure('PROVIDER_UNAVAILABLE', /^模型服务暂时不可用，请稍后重试。$/),
+  )
+})
+
+test('names a tool and warns about a local command without help from the client', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  transport
+    .mockResolvedValueOnce(toolCall('introspect', {}))
+    .mockResolvedValueOnce(toolCall('sandbox_exec', { command: 'node -v' }))
+  const emit = vi.fn((event: { type: string; id?: string }) => {
+    if (event.type === 'approval') p.approve('one', event.id!, false)
+  })
+  expect(await p.send('one', '看看版本', emit, signal)).toEqual(
+    failure('DENIED', /^已拒绝此操作。$/),
+  )
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ name: 'introspect', title: '内省' }))
+  expect(emit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'approval',
+      name: 'sandbox.exec',
+      note: expect.stringMatching(/^本机终端/),
+    }),
+  )
+  const shell = emit.mock.calls.find(
+    ([e]) => e.type === 'tool' && 'name' in e && e.name === 'sandbox.exec',
+  )
+  expect(shell![0]).not.toHaveProperty('title')
+})
+
+test('explains stored codes and leaves codes from elsewhere to the client', () => {
+  expect(explainError('RUN_FAILED', '你好')).toBe('本轮执行失败。')
+  expect(explainError('PROVIDER_NETWORK', 'hi')).toMatch(/Could not reach/)
+  expect(explainError('TIMEOUT', 'hi')).toBeUndefined()
+})
+
+test('a call that could not be shown never runs, so the message is safe to send again', async () => {
+  const { connect, home, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  transport.mockResolvedValueOnce(toolCall('fs_write', { path: 'a.txt', content: 'a' }))
+  const emit = (event: { type: string }) => {
+    if (event.type === 'tool') throw Error('closed')
+  }
+  const p = connect()
+  expect(await p.send('one', 'save', emit, signal)).toEqual(
+    failure('RUN_FAILED', /^This turn failed\.$/),
+  )
+  expect(existsSync(join(home, 'a.txt'))).toBe(false)
+  expect(p.busy()).toBe(false)
 })

@@ -89,6 +89,8 @@ export interface SocialOptions {
 }
 export interface Social {
   tools: ToolProvider
+  /** Who would receive a message, and whether only that contact could read it. */
+  recipient(id: string): { name: string; endToEnd: boolean } | undefined
   uncertain(): { principal: string; task: Task }[]
   settle(principal: string, id: string, succeeded: boolean, text: string): Promise<void>
   close(): Promise<void>
@@ -206,10 +208,6 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
         grant: loan?.grant,
         // Contacts must not make this Being write to others.
         tools: contact.owner ? [tools] : [],
-        history: tasks.recent(principal, task.contextId!, 4).map(({ history, artifacts }) => ({
-          user: joined(history!.filter((m) => m.role === 'ROLE_USER').flatMap((m) => m.parts)),
-          assistant: joined(artifacts!.flatMap((a) => a.parts)),
-        })),
         review,
       },
       stop,
@@ -453,6 +451,12 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
   }
   return {
     tools,
+    recipient(id) {
+      const entry = find(id)
+      return entry?.open
+        ? { name: entry.person.name, endToEnd: entry.channel!.endToEnd }
+        : undefined
+    },
     uncertain: () => tasks.uncertain().filter(({ task }) => !running.has(task.id)),
     async settle(principal, id, succeeded, result) {
       const parts = [{ text: result }]

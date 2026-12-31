@@ -7,6 +7,7 @@ import {
   type BodyGrantSet,
   type Action,
   type ModelProvider,
+  type RunOptions,
   type Plugin,
   type State,
   type ToolProvider,
@@ -29,6 +30,7 @@ import { lifecycle, type TickOptions } from './lifecycle.js'
 import { psychology, selfObservation } from './psyche.js'
 export type { Psyche, Rating, Strategy, Controls } from './psyche.js'
 import { memory, type View } from './memory.js'
+import { transcripts } from './transcript.js'
 export type { Identity, Observation, Note, OwnerScope, Allowance, View }
 
 export interface Options {
@@ -40,6 +42,8 @@ export interface Options {
   maxOutput?: number
   /** Maximum model calls for one turn. */
   steps?: number
+  /** Context size in UTF-16 units. Old history is condensed before this fills up. */
+  context?: number
   learnFromOwner?: boolean
   timeZone?: string
   critic?: CriticOptions
@@ -49,13 +53,13 @@ export interface BodyAccess {
   grant?: BodyGrant | BodyGrantSet
   review?: (action: Action) => Promise<boolean>
   tools?: readonly ToolProvider[]
-  /** Earlier turns of the same conversation. Replaces the short window kept in memory. */
-  history?: readonly { user: string; assistant: string }[]
 }
 export interface Contact {
   name: string
   kind: 'human' | 'agent'
 }
+/** The agent's live output, for a host that displays it. */
+export type Display = Pick<RunOptions, 'onEvent' | 'onToolResult'>
 export interface Turn extends View {
   domain?: string
   /** Who is speaking. The host sets this after authentication. */
@@ -73,6 +77,17 @@ export type Outcome =
 const active = new Set<{ database: DatabaseSync | string; key: string }>()
 const DEFAULT_STEPS = 100
 
+// The terms of a loan, without identifiers that change on restart. A conversation continues
+// after a restart, but never into a turn with other or withdrawn access.
+function terms(grant: BodyGrant | BodyGrantSet | null): unknown {
+  if (!grant) return null
+  if ('grants' in grant)
+    return Object.entries(grant.grants).map(([name, member]) => [name, terms(member)])
+  const { bodyId, relationship, approval, directory, expiresAt, capabilities, workspace } = grant
+  const body = bodyId.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, '')
+  return [body, relationship, approval, directory, expiresAt, capabilities, workspace]
+}
+
 export function openBeing(
   db: DatabaseSync,
   {
@@ -86,6 +101,7 @@ export function openBeing(
     timeZone,
     maxOutput: reserve = 64,
     steps = DEFAULT_STEPS,
+    context = 24576,
   }: Options,
 ) {
   if (
@@ -93,7 +109,9 @@ export function openBeing(
     steps < 1 ||
     !Number.isSafeInteger(reserve) ||
     reserve < 1 ||
-    !Number.isSafeInteger(reserve * steps)
+    !Number.isSafeInteger(reserve * steps) ||
+    !Number.isSafeInteger(context) ||
+    context < 1
   )
     throw Error('INVALID_BUDGET')
   const store = initialize(db, scope, identity)
@@ -102,13 +120,10 @@ export function openBeing(
   const lock = { database: db.location() ?? db, key: store.key }
   const dream = dreaming(db, store.key)
   const graph = memory(store, teamNotes, dream.edges)
-  const recent: { view: string; pairs: { user: string; assistant: string }[] } = {
-    view: '',
-    pairs: [],
-  }
+  const windows = transcripts(db, store.key)
   const account = ledger(db, store.key, allowance)
   const evaluator = critic(db, store.key, now, criticOptions)
-  let candidate: Candidate | undefined
+  let candidate: (Candidate & { window: number }) | undefined
   const life = lifecycle(db, store.key, now, timeZone)
   const mind = psychology(db, store.key, now, steps * reserve, life.inspect)
   function consolidate() {
@@ -145,6 +160,7 @@ export function openBeing(
     activity: Activity,
     signal?: AbortSignal,
     access?: BodyAccess,
+    display?: Display,
   ): Promise<Outcome> {
     if (signal?.aborted) return { status: 'cancelled', usage: 0 } as const
     if (!['owner', 'team', 'peer'].includes(audience)) throw Error('INVALID_VIEW')
@@ -157,17 +173,8 @@ export function openBeing(
     const view = { session, audience }
     const profile = store.profile()
     if (audience === 'team' && !profile.team) throw Error('TEAM_DENIED')
-    const windowKey = () =>
-      digest(
-        session,
-        audience,
-        grant?.id,
-        profile.policy,
-        audience === 'owner' ? profile.revision : 0,
-      )
-    const previous =
-      access?.history ??
-      (activity === 'interactive' && recent.view === windowKey() ? recent.pairs : [])
+    const window =
+      activity === 'interactive' ? windows.open(session, audience, digest(terms(grant))) : 0
     let outstanding = false
     let usage = 0
     function stale() {
@@ -300,9 +307,16 @@ export function openBeing(
           outstanding = false
           usage += e.usage
         }
+        display?.onEvent?.(e)
+      },
+      onToolResult: display?.onToolResult,
+      onCompaction(e) {
+        if (e.type !== 'usage') return
+        outstanding = false
+        usage += e.usage
       },
       provider,
-      previous,
+      archive: window ? windows.archive(window) : undefined,
       plugins: [plugin],
       toolProviders: access?.tools,
       grants,
@@ -321,7 +335,7 @@ export function openBeing(
           persona: audience === 'owner' ? profile.persona : '',
         },
       },
-      limits: { steps, reserve, tokens: steps * reserve, context: 24576 },
+      limits: { steps, reserve, tokens: steps * reserve, context },
     })
     if (
       !account.reserve(event, activity, steps * reserve, () => {
@@ -333,7 +347,7 @@ export function openBeing(
     )
       return { status: 'deferred', reason: 'budget' } as const
     // Only consecutive deliveries in the same authorized view can be related.
-    const prior = previous.length ? candidate : undefined
+    const prior = candidate?.window === window ? candidate : undefined
     candidate = undefined
     active.add(lock)
     const stop = () => run.cancel()
@@ -378,11 +392,16 @@ export function openBeing(
       if (outdated) return { status: 'invalidated', usage } as const
       if (activity === 'interactive' && state.status === 'completed') {
         candidate = internal
-          ? { event, domain, request: user, answer: state.output, strategy: internal.strategy }
+          ? {
+              event,
+              domain,
+              request: user,
+              answer: state.output,
+              strategy: internal.strategy,
+              window,
+            }
           : undefined
         if (candidate) evaluator.consider(candidate, prior, provider, () => !stale())
-        recent.view = windowKey()
-        recent.pairs = [...previous, { user, assistant: state.output }].slice(-4)
       }
       return { status: state.status, output: state.output, usage }
     } finally {
@@ -416,6 +435,8 @@ export function openBeing(
     grantTeam: store.grant,
     record: (input: Observation) => store.record(input, now()),
     forget: store.forget,
+    /** Erase the stored text of one conversation. Learned memories stay. */
+    endSession: windows.close,
     ...graph,
     balance: account.balance,
     fund: account.fund,
@@ -428,8 +449,13 @@ export function openBeing(
       requireIdle()
       account.settle(event, used)
     },
-    send: (turn: Turn, provider: ModelProvider, signal?: AbortSignal, access?: BodyAccess) =>
-      act(turn, provider, 'interactive', signal, access),
+    send: (
+      turn: Turn,
+      provider: ModelProvider,
+      signal?: AbortSignal,
+      access?: BodyAccess,
+      display?: Display,
+    ) => act(turn, provider, 'interactive', signal, access, display),
     maintain: (event: string, provider: ModelProvider) =>
       act(
         {

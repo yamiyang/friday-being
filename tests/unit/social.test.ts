@@ -254,29 +254,22 @@ test('an instruction from the owner reaches one contact, and the host reviews th
   ])
 })
 
-test('a conversation remembers its finished turns and nothing from other contexts', async () => {
+test('each contact and context has its own conversation, which stays the same later', async () => {
   const net = wire()
-  const seen: unknown[] = []
-  let failing = false
-  await open(net, 'me', [person('bob')], {
-    respond: async ({ user }, { history }) => {
-      seen.push(history)
-      return failing ? { status: 'failed', output: '', usage: 1 } : done('re: ' + user)
+  const seen: string[] = []
+  await open(net, 'me', [person('bob'), person('eve')], {
+    respond: async ({ session }) => {
+      seen.push(session)
+      return done()
     },
   })
   const bob = net.client('bob', 'me')
   await bob.send(say('one', { contextId: 'c' }))
-  failing = true
-  await bob.send(say('broken', { contextId: 'c' }))
-  failing = false
   await bob.send(say('elsewhere', { contextId: 'd' }))
+  await net.client('eve', 'me').send(say('same name', { contextId: 'c' }))
   await bob.send(say('two', { contextId: 'c' }))
-  expect(seen).toEqual([
-    [],
-    [{ user: 'one', assistant: 're: one' }],
-    [],
-    [{ user: 'one', assistant: 're: one' }],
-  ])
+  expect(seen[3]).toBe(seen[0])
+  expect(new Set(seen).size).toBe(3)
 })
 
 test('one turn runs at a time in arrival order and a full queue refuses more', async () => {

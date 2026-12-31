@@ -29,6 +29,13 @@ export function atomic<T>(db: DatabaseSync, action: () => T) {
   }
 }
 
+// Conversation text lives in windows. Retracting a fact or changing who may read
+// closes them all, so no transcript or summary can bring the old content back.
+export function closeWindows(db: DatabaseSync, space: string, session?: string) {
+  if (session === undefined) db.prepare('DELETE FROM window_v1 WHERE space=?').run(space)
+  else db.prepare('DELETE FROM window_v1 WHERE space=? AND session=?').run(space, session)
+}
+
 export const DEFAULT_INTERACTIVE_ALLOWANCE = 819200
 export interface OwnerScope {
   tenant: string
@@ -90,6 +97,9 @@ export function initialize(
       )
       db.exec('PRAGMA user_version=2')
     })
+  db.exec(`CREATE TABLE IF NOT EXISTS window_v1(id INTEGER PRIMARY KEY AUTOINCREMENT,space TEXT,session TEXT,audience TEXT,view TEXT,UNIQUE(space,session,audience)) STRICT;
+ CREATE TABLE IF NOT EXISTS message_v1(window INTEGER,id INTEGER,turn INTEGER,role TEXT,tool TEXT,content TEXT,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;
+ CREATE TABLE IF NOT EXISTS block_v1(window INTEGER,id INTEGER,level INTEGER,first INTEGER,last INTEGER,sources TEXT,tools TEXT,content TEXT,retired INTEGER DEFAULT 0,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;`)
   db.prepare('INSERT OR IGNORE INTO beings(space,name,gender,persona) VALUES(?,?,?,?)').run(
     key,
     name,
@@ -105,11 +115,12 @@ export function initialize(
   function grant(enabled: boolean) {
     if (typeof enabled !== 'boolean') throw Error('INVALID_INPUT')
     const value = Number(enabled)
-    db.prepare('UPDATE beings SET team=?,policy=policy+1 WHERE space=? AND team<>?').run(
-      value,
-      key,
-      value,
-    )
+    atomic(db, () => {
+      const changed = db
+        .prepare('UPDATE beings SET team=?,policy=policy+1 WHERE space=? AND team<>?')
+        .run(value, key, value)
+      if (changed.changes) closeWindows(db, key)
+    })
   }
   function notes() {
     return db
@@ -160,6 +171,7 @@ export function initialize(
         .get(key, id)
       if ((old?.revision ?? 0) !== expected) throw Error('STALE_REVISION')
       if (old && old.source !== source) throw Error('SOURCE_CHANGED')
+      if (old) closeWindows(db, key)
       const revision = bump()
       const note: Note = { id, source, status, label, detail, proof, at, revision }
       db.prepare('INSERT OR REPLACE INTO notes VALUES(?,?,?,?,?,?,?)').run(
@@ -191,6 +203,7 @@ export function initialize(
         'DELETE FROM links WHERE space=? AND id IN (SELECT id FROM notes WHERE space=? AND source=?)',
       ).run(key, key, source)
       db.prepare('DELETE FROM notes WHERE space=? AND source=?').run(key, source)
+      closeWindows(db, key)
       bump()
     })
   }

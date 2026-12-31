@@ -6,8 +6,6 @@ export interface DurableTasks extends TaskStore {
   touch(principal: string, id: string): void
   /** Count the tasks one contact started since a time in epoch milliseconds. */
   started(principal: string, since: number): number
-  /** The latest completed tasks of one context, oldest first. */
-  recent(principal: string, contextId: string, limit: number): Task[]
   /** Unfinished tasks that may have changed files. A running turn may still own one. */
   uncertain(): { principal: string; task: Task }[]
 }
@@ -74,15 +72,6 @@ export function durableTasks(db: DatabaseSync, space: string, now: () => number)
           )
           .get(space, principal, since)!.total,
       ),
-    recent: (principal, contextId, limit) =>
-      db
-        .prepare(
-          `SELECT payload FROM a2a_v1 WHERE space=? AND principal=? AND state='TASK_STATE_COMPLETED'
- AND payload->>'contextId'=? ORDER BY rowid DESC LIMIT ?`,
-        )
-        .all(space, principal, contextId, limit)
-        .map(parse)
-        .reverse(),
     uncertain: () => open(1),
   }
 }

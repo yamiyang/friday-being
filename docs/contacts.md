@@ -33,7 +33,7 @@ The channel verifies the sender and passes its identity to `port.receive`. Nothi
 | A contact with `owner: true` | `owner` | Private memory           | Available     |
 | Every other person or agent  | `peer`  | None. Only this dialogue | None          |
 
-A Being may message one contact for each instruction from its owner in a channel conversation. In a desktop conversation the owner approves each message. A contact can start 100 turns a day unless `peerTurnsPerDay` says otherwise, and four of its messages can wait at a time.
+A Being may message one contact for each instruction from its owner in a channel conversation. In a desktop conversation the owner approves each message. The approval names the contact and says whether others can read it. A contact can start 100 turns a day unless `peerTurnsPerDay` says otherwise, and four of its messages can wait at a time.
 
 ## Bodies
 
@@ -60,5 +60,7 @@ A contact on such a channel stays closed until the user accepts it with `plainte
 ## Interrupted work
 
 Tasks live in the Being's SQLite file. After a crash, a task that could not have changed files is marked as failed. A task that held a Body stays open, because a write may have happened. `connection.uncertain()` lists those tasks. Check the files, then call `connection.settle(contact, task, succeeded, text)`. Nothing runs twice.
+
+Each contact and A2A context has its own [stored conversation](host.md#long-conversations). It continues after a restart and is condensed when it grows long. Forgetting a source erases it like every other conversation. Task results stay available to the contact who asked for them.
 
 Messages and replies are stored as plaintext on this computer, like the rest of the Being's memory.
