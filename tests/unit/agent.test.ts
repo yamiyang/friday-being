@@ -351,3 +351,67 @@ test('a personal chat can raise the completion limit above 64 and add interactiv
   m.verify()
   db.close()
 })
+
+const lookup = (ref: string) => () => ({
+  kind: 'tool' as const,
+  action: { name: 'memory.read', args: { ref } },
+})
+test('a directory lookup returns scoped headers, a valid read and a final text-only model step', async () => {
+  const db = new DatabaseSync(':memory:')
+  const a = openBeing(db, options)
+  a.record(note)
+  const m = script(lookup('memory:directory'), read, 'answer')
+  expect(await a.send(turn, m.provider)).toMatchObject({
+    status: 'completed',
+    output: 'answer',
+    usage: 12,
+  })
+  m.verify()
+  const index = JSON.parse(m.inputs[1]!.history[0]!.result)
+  expect(index.status).toBe('directory')
+  expect(index.entries).toEqual([{ label: note.label, ref: directory(m.inputs[0]!)[0]!.ref }])
+  expect(JSON.stringify(index)).not.toContain(note.detail)
+  expect(m.inputs[1]!.tools).toContain('memory.read')
+  expect(m.inputs[2]!.history[1]!.result).toContain(note.detail)
+  expect(m.inputs[2]!.definitions).toEqual([])
+  expect(m.inputs[2]!.tools).toEqual([])
+  expect(a.balance().interactive).toBe(988)
+  db.close()
+})
+test('foreign, invented and expired refs have the same recoverable result without disclosing the target', async () => {
+  const db = new DatabaseSync(':memory:')
+  const a = openBeing(db, options)
+  a.record(note)
+  const ref = a.directory({ ...turn, session: 'elsewhere' }, '')[0]!.ref
+  const old = a.directory(turn, '')[0]!.ref
+  a.forget(note.id, 1)
+  const responses = []
+  for (const [i, handle] of [ref, 'fake', old].entries()) {
+    const m = script(lookup(handle), 'unknown')
+    expect(await a.send({ ...turn, event: 'm' + i }, m.provider)).toMatchObject({
+      status: 'completed',
+      usage: 8,
+    })
+    m.verify()
+    const body = m.inputs[1]!.history[0]!.result
+    expect(JSON.parse(body).status).toBe('unavailable')
+    expect(body).not.toContain(handle)
+    expect(body).not.toContain(note.detail)
+    responses.push(body)
+  }
+  expect(new Set(responses).size).toBe(1)
+  db.close()
+})
+test('team directory requests never list private entries', async () => {
+  const db = new DatabaseSync(':memory:')
+  const a = openBeing(db, options)
+  a.record(note)
+  a.grantTeam(true)
+  const m = script(lookup('memory:directory'), 'ok')
+  await a.send({ ...turn, audience: 'team' }, m.provider)
+  m.verify()
+  expect(
+    JSON.parse(m.inputs[1]!.history[0]!.result).entries.map((e: { label: string }) => e.label),
+  ).toEqual(teamNotes.map((n) => n.label))
+  db.close()
+})

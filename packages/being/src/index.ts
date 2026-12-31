@@ -135,6 +135,8 @@ export function openBeing(
     if (learn) grants.push('memory.remember')
     if (internal) grants.push('introspect')
     let observed = 0
+    let calls = 0
+    let visible: ReturnType<typeof graph.directory>
     const plugin: Plugin = {
       name: 'being.memory',
       version: '2',
@@ -144,13 +146,10 @@ export function openBeing(
             {
               name: 'memory',
               version: '2',
-              provide: () => [
-                {
-                  id: 'directory',
-                  content: JSON.stringify(graph.directory(view, user, internal?.strategy, focused)),
-                  required: true,
-                },
-              ],
+              provide() {
+                visible = graph.directory(view, user, internal?.strategy, focused)
+                return [{ id: 'directory', content: JSON.stringify(visible), required: true }]
+              },
             },
           ],
           toolProviders: [
@@ -161,11 +160,24 @@ export function openBeing(
                 {
                   name: 'memory.read',
                   description:
-                    'Look up evidence by ref in the current directory. Tentative associations are hypotheses only.',
+                    'Read one memory using the exact 24-character ref from an entry in the supplied directory, never the directory id. If no entry matches, answer without a lookup. Tentative links are hypotheses.',
                   fields: ['ref'],
                   write: false,
                   approval: false,
                   execute({ ref }) {
+                    if (stale()) throw Error('STALE_VIEW')
+                    // The context fragment ID names the index, never a note.
+                    if (ref === 'memory:directory')
+                      return JSON.stringify({
+                        status: 'directory',
+                        entries: visible.map(({ ref, label }) => ({ ref, label })),
+                        hint: 'Use an entry ref only when relevant. If the list is empty, answer now without recalling a memory.',
+                      })
+                    if (!visible.some((entry) => entry.ref === ref))
+                      return JSON.stringify({
+                        status: 'unavailable',
+                        hint: 'No evidence was retrieved. Use only a ref from the current directory or answer without that memory. Do not repeat this lookup.',
+                      })
                     const note = graph.recall(
                       view,
                       user,
@@ -234,7 +246,16 @@ export function openBeing(
           usage += e.usage
         }
       },
-      provider,
+      provider: {
+        generate(input, options) {
+          // Reserve the last budgeted request for the answer after tool use.
+          const final = ++calls === steps
+          return provider.generate(
+            final ? { ...input, tools: [], definitions: [] } : input,
+            options,
+          )
+        },
+      },
       previous,
       plugins: [plugin],
       grants,

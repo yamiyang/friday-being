@@ -35,6 +35,8 @@ Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Frid
 
 - The personal client initially reported only memory and introspection. Its tests now exercise the same workspace policy as the CLI, including cross-session isolation, live single-use approvals, cancellation, failed delivery and host opt-outs. The Chat browser suite compares the complete provider request to an installed CLI request.
 
+- A model that passed the context fragment ID to `memory.read` used to stop the turn. Tests cover both empty and populated directories, team isolation, unavailable references, a corrected lookup and a final answer within the original call budget.
+
 ## Unit measurements
 
 All four counters are fully covered in each file. The following are raw covered and total counts.
@@ -47,17 +49,17 @@ All four counters are fully covered in each file. The following are raw covered 
 | dream.ts     |      34/34 |      8/8 |       9/9 |   26/26 |
 | graph.ts     |      23/23 |    14/14 |       7/7 |   17/17 |
 | hosted.ts    |      32/32 |    24/24 |     13/13 |   28/28 |
-| index.ts     |    132/132 |  106/106 |     27/27 | 117/117 |
+| index.ts     |    144/144 |  114/114 |     30/30 | 127/127 |
 | ledger.ts    |      45/45 |    42/42 |     12/12 |   39/39 |
 | lifecycle.ts |      79/79 |    49/49 |     17/17 |   66/66 |
 | memory.ts    |      77/77 |    76/76 |     20/20 |   64/64 |
 | personal.ts  |      22/22 |    18/18 |       3/3 |   19/19 |
 | psyche.ts    |    113/113 |    66/66 |     20/20 | 104/104 |
 | store.ts     |      85/85 |    46/46 |     18/18 |   77/77 |
-| Total        |  1000/1000 |  725/725 |   198/198 | 879/879 |
+| Total        |  1012/1012 |  733/733 |   201/201 | 889/889 |
 
 - `pnpm controls` checks empty, incomplete, unimported, omitted and stale coverage, plus a passing control.
-- `pnpm test` builds declarations, checks types and runs 158 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
+- `pnpm test` builds declarations, checks types and runs 162 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
 - `pnpm mutate` rejects 42 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation and attention.
 - `pnpm pack:cli` installs the archive offline in an isolated directory, runs the actual command with a synthetic streaming gateway and checks memory, interrupted turns, Critic SSE requests and settlement across separate processes.
 

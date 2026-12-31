@@ -119,9 +119,11 @@ test('tired attention prunes only incidental entries, keeps shared knowledge and
   for (let i = 0; i < 15; i++) add('n' + i, 'topic-' + i + '!')
   const full = a.directory(turn, '')
   const ref = full[7]!.ref
+  const hiddenDetail = a.recall(turn, '', ref).detail
   const m = script(
     ...Array<string>(7).fill('ok'),
     () => ({ kind: 'tool', action: { name: 'memory.read', args: { ref } } }),
+    'no evidence',
     'specific',
     'rested',
   )
@@ -139,10 +141,12 @@ test('tired attention prunes only incidental entries, keeps shared knowledge and
   expect(a.decision('after')).toMatchObject({ version: 2, focused: false })
   expect(directory(m.inputs[7]!)).toHaveLength(6)
   expect(directory(m.inputs[7]!).at(-1)!.label).toBe(teamNotes[0]!.label)
-  expect(rejected).toEqual({ status: 'failed', output: 'body_error', usage: 4 })
-  const selected = directory(m.inputs[8]!).map((n) => n.label)
+  expect(rejected).toEqual({ status: 'completed', output: 'no evidence', usage: 8 })
+  expect(JSON.parse(m.inputs[8]!.history[0]!.result).status).toBe('unavailable')
+  expect(JSON.stringify(m.inputs[8]!)).not.toContain(hiddenDetail)
+  const selected = directory(m.inputs[9]!).map((n) => n.label)
   expect(selected).toHaveLength(10)
   expect(selected).toEqual(expect.arrayContaining([...matches, teamNotes[0]!.label]))
-  expect(directory(m.inputs[9]!)).toHaveLength(12)
+  expect(directory(m.inputs[10]!)).toHaveLength(12)
   db.close()
 })

@@ -284,3 +284,27 @@ test('while approval is pending another call cannot replace the session or its o
   expect((await result).type).toBe('error')
   expect(transport).toHaveBeenCalledOnce()
 })
+
+test('Chat can finish a turn when the model mistakes the directory identifier for a memory ref', async () => {
+  const { transport, connect } = fixture()
+  const p = connect()
+  transport
+    .mockResolvedValueOnce(tool('memory_read', { ref: 'memory:directory' }))
+    .mockResolvedValueOnce(answer('No saved notes yet.'))
+  const emit = vi.fn()
+  const result = await p.send('one', 'Do you remember?', emit, signal)
+  expect(result).toEqual({ type: 'done', steps: 2, used: 2, output: 'No saved notes yet.' })
+  expect(emit.mock.calls.map(([e]) => e.type)).toEqual([
+    'thinking',
+    'tool',
+    'result',
+    'thinking',
+    'text',
+  ])
+  const follow = JSON.parse(String(transport.mock.calls[1]![1]!.body))
+  expect(JSON.parse(follow.messages.at(-1).content)).toMatchObject({
+    status: 'directory',
+    entries: [],
+  })
+  expect(p.inspect('one').balance.pending).toBeNull()
+})
