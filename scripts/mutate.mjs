@@ -35,7 +35,7 @@ const faults = [
   ['graph', '!spaces.has(edge.space)', 'false'],
   ['store', "throw Error('FORGOTTEN')", 'return 0'],
   ['store', "throw Error('STALE_REVISION')", 'return 0'],
-  ['ledger', 'wallet[activity] < amount', 'false'],
+  ['ledger', 'available !== null && available < amount', 'false'],
   ['ledger', "throw Error('DUPLICATE_EVENT')", 'return true'],
   ['ledger', 'used > Number(row.reserved)', 'false'],
   ['index', 'if (outstanding)', 'if (false)'],
@@ -95,7 +95,7 @@ try {
     const result = spawnSync(resolve('node_modules/.bin/vitest'), ['run', '--no-coverage'], {
       cwd,
       encoding: 'utf8',
-      timeout: 20000,
+      timeout: 60000,
       env: { PATH: process.env.PATH, HOME: resolve(cwd), NO_COLOR: '1' },
     })
     if (result.status === 0) return true
