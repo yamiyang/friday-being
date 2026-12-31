@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import {
   readFileSync,
   existsSync,
@@ -665,5 +665,26 @@ test('a call that could not be shown never runs, so the message is safe to send 
     failure('RUN_FAILED', /^This turn failed\.$/),
   )
   expect(existsSync(join(home, 'a.txt'))).toBe(false)
+  expect(p.busy()).toBe(false)
+})
+
+test('a turn may take 999 minutes, then an unanswered approval ends with an explanation', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => void vi.useRealTimers())
+  const { connect, home, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  transport.mockResolvedValueOnce(toolCall('fs_write', { path: 'package.json', content: '{}' }))
+  let id = ''
+  const done = vi.fn()
+  const turn = p.send('one', '保存', (e) => e.type === 'approval' && (id = e.id), signal).then(done)
+  await vi.waitFor(() => expect(id).not.toBe(''))
+  await vi.advanceTimersByTimeAsync(998 * 60000)
+  expect(done).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(60000)
+  await turn
+  // Nothing was approved, so nothing ran and the message is safe to send again.
+  expect(done).toHaveBeenCalledWith(failure('TURN_TIMEOUT', /^本轮已达到时间上限，[^。]*。$/))
+  expect(p.approve('one', id, true)).toBe(false)
+  expect(existsSync(join(home, 'package.json'))).toBe(false)
   expect(p.busy()).toBe(false)
 })

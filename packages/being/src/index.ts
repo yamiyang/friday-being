@@ -44,6 +44,8 @@ export interface Options {
   steps?: number
   /** Context size in UTF-16 units. Old history is condensed before this fills up. */
   context?: number
+  /** Wall-clock limit for one turn, including reviews. The Agent SDK defaults to 999 minutes. */
+  turnTimeoutMs?: number
   learnFromOwner?: boolean
   timeZone?: string
   critic?: CriticOptions
@@ -51,7 +53,8 @@ export interface Options {
 // Kept outside Turn so serialized chat input can never confer host authority.
 export interface BodyAccess {
   grant?: BodyGrant | BodyGrantSet
-  review?: (action: Action) => Promise<boolean>
+  /** The signal aborts when the turn is cancelled or reaches its time limit. */
+  review?: (action: Action, signal: AbortSignal) => Promise<boolean>
   tools?: readonly ToolProvider[]
 }
 export interface Contact {
@@ -102,6 +105,7 @@ export function openBeing(
     maxOutput: reserve = 64,
     steps = DEFAULT_STEPS,
     context = 24576,
+    turnTimeoutMs,
   }: Options,
 ) {
   if (
@@ -336,7 +340,12 @@ export function openBeing(
         },
       },
       limits: { steps, reserve, tokens: steps * reserve, context },
+      turnTimeoutMs,
     })
+    const over = signal ? AbortSignal.any([signal, run.expired]) : run.expired
+    const stopped = new Promise<false>((resolve) =>
+      over.addEventListener('abort', () => resolve(false), { once: true }),
+    )
     if (
       !account.reserve(event, activity, steps * reserve, () => {
         if (internal) {
@@ -361,12 +370,14 @@ export function openBeing(
           if (action.name === 'memory.remember') {
             allow = learn
           } else {
-            allow = (await access?.review?.(structuredClone(action))) === true
+            allow =
+              (await Promise.race([access?.review?.(structuredClone(action), over), stopped])) ===
+              true
           }
         } catch {
           // A failed review grants nothing.
         }
-        if (signal?.aborted) {
+        if (over.aborted) {
           state = run.replay()
           break
         }

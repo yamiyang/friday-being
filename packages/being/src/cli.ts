@@ -284,6 +284,11 @@ export async function main(argv: string[], host: Host): Promise<number> {
         print(stopped[result.output]!)
         return command === 'chat' ? 0 : 1
       }
+      // Nothing else cancels a turn here.
+      if (result.status === 'cancelled') {
+        print('Time limit reached. This turn stopped before finishing.')
+        return command === 'chat' ? 0 : 1
+      }
       if (result.status !== 'unsettled') {
         print('Request stopped (' + result.status + ').')
         return 1
@@ -305,7 +310,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       historySize: 0,
       prompt: 'You > ',
     })
-    async function review(action: Action) {
+    async function review(action: Action, signal: AbortSignal) {
       if (!host.interactive) return false
       const args = JSON.stringify(action.args).replace(
         /[\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g,
@@ -314,10 +319,14 @@ export async function main(argv: string[], host: Host): Promise<number> {
       return new Promise<boolean>((resolve) => {
         const closed = () => resolve(false)
         reader.once('close', closed)
-        reader.question('Approve ' + action.name + ' ' + args + '? [y/N] ', (answer) => {
-          reader.off('close', closed)
-          resolve(/^(y|yes)$/i.test(answer.trim()))
-        })
+        reader.question(
+          'Approve ' + action.name + ' ' + args + '? [y/N] ',
+          { signal },
+          (answer) => {
+            reader.off('close', closed)
+            resolve(/^(y|yes)$/i.test(answer.trim()))
+          },
+        )
       })
     }
     try {
