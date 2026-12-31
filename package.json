@@ -1,6 +1,6 @@
 {
   "name": "friday-being",
-  "version": "0.9.0-alpha.5",
+  "version": "0.9.0-alpha.6",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.20.0",

@@ -126,12 +126,12 @@ The archive bundles the V3.1 Agent SDK. Friday is the default individual. Changi
 | `friday-being sleep`                | Consolidate feedback locally and print the resulting state                   |
 | `friday-being status`               | Show available tokens, pending work and held reservations offline            |
 | `friday-being memory`               | Inspect the current directory without loading full records                   |
-| `friday-being fund 8192`            | Add 8,192 output tokens to the local interactive allowance                   |
+| `friday-being fund 8192`            | Add 8,192 output tokens when the local interactive allowance is finite       |
 | `friday-being hold EVENT`           | Keep a stopped turn’s reserve and unblock the next turn                      |
 | `friday-being reconcile EVENT USED` | Settle an interrupted turn with the event ID and verified total output usage |
 
-Each new CLI individual starts with 2,457,600 interactive output tokens and zero maintenance allowance. Each turn reserves 614,400 output tokens for up to three hundred calls. This local guard excludes input costs and cannot cap the provider bill. The balance persists across launches. Funding changes only the local limit.
+Each new CLI individual starts with an unlimited interactive output allowance and zero maintenance allowance. Each turn reserves 614,400 output tokens for up to three hundred calls. This local guard excludes input costs and cannot cap the provider bill. The interactive balance persists as unlimited across launches; funding is a no-op unless a host configured a finite allowance.
 
-If a request ends without reliable usage, the CLI keeps its full reservation under `held` and lets you send a new message with the remaining balance. It never retries automatically. Once the gateway confirms the total output usage for that turn, use `reconcile` to recover any unused tokens. If a crash or an older CLI left a `pending` event, confirm the original process has stopped before using `hold`.
+If a request ends without reliable usage, the CLI keeps its full reservation under `held` and lets you send a new message without blocking. It never retries automatically. Once the gateway confirms the total output usage for that turn, use `reconcile` to settle it. If a crash or an older CLI left a `pending` event, confirm the original process has stopped before using `hold`.
 
 Run `pnpm controls`, `pnpm test` and `pnpm mutate` to verify a checkout. Automated tests are offline and use synthetic models. See [verification](verification.md).

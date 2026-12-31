@@ -6,13 +6,13 @@ const identity = { name: 'Alice', gender: 'female', persona: 'writer' }
 test('the first open creates a versioned SQLite store and only seeds identity once', () => {
   const db = new DatabaseSync(':memory:')
   initialize(db, scope)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
   db.close()
 })
 
 test('refuses unsupported versions, unrelated databases and invalid scopes', () => {
   const db = new DatabaseSync(':memory:')
-  db.exec('PRAGMA user_version=4')
+  db.exec('PRAGMA user_version=5')
   expect(() => initialize(db, scope)).toThrow('UNSUPPORTED_STORE')
   db.exec('PRAGMA user_version=0; CREATE TABLE unrelated (id TEXT)')
   expect(() => initialize(db, scope)).toThrow('UNSUPPORTED_STORE')
@@ -156,48 +156,33 @@ test('forgetting a source tombstones all of its siblings even under reassigned s
 })
 test('a store with the right version but wrong application identity is rejected', () => {
   const db = new DatabaseSync(':memory:')
-  db.exec('PRAGMA user_version=3')
+  db.exec('PRAGMA user_version=4')
   expect(() => initialize(db, scope)).toThrow('UNSUPPORTED_STORE')
   db.close()
 })
 
-test('version 1 and 2 stores top up existing interactive wallets once to the new default', () => {
-  const db = new DatabaseSync(':memory:')
-  initialize(db, scope)
-  const key = JSON.stringify(['acme', 'yami', 'alice'])
-  const rich = JSON.stringify(['acme', 'yami', 'rich'])
-  db.prepare('INSERT INTO wallets VALUES(?,?,?,NULL)').run(key, 65000, 0)
-  db.prepare('INSERT INTO wallets VALUES(?,?,?,NULL)').run(rich, 3000000, 0)
-  db.exec('PRAGMA user_version=1')
-  initialize(db, scope)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
-  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(key)).toEqual({
-    interactive: DEFAULT_INTERACTIVE_ALLOWANCE,
-  })
-  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(rich)).toEqual({
-    interactive: 3000000,
-  })
-  initialize(db, scope)
-  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(rich)).toEqual({
-    interactive: 3000000,
-  })
-  db.close()
-})
-
-test('a version 2 store tops up a partially spent wallet to the new default once', () => {
-  const db = new DatabaseSync(':memory:')
-  initialize(db, scope)
-  const key = JSON.stringify(['acme', 'yami', 'alice'])
-  db.prepare('INSERT INTO wallets VALUES(?,?,?,NULL)').run(key, 818573, 0)
-  db.exec('PRAGMA user_version=2')
-  initialize(db, scope)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
-  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(key)).toEqual({
-    interactive: DEFAULT_INTERACTIVE_ALLOWANCE,
-  })
-  initialize(db, scope)
-  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(key)).toEqual({
-    interactive: DEFAULT_INTERACTIVE_ALLOWANCE,
-  })
-  db.close()
+test('version 1, 2 and 3 stores switch existing interactive wallets to unlimited once', () => {
+  for (const version of [1, 2, 3]) {
+    const db = new DatabaseSync(':memory:')
+    initialize(db, scope)
+    const key = JSON.stringify(['acme', 'yami', 'alice'])
+    const rich = JSON.stringify(['acme', 'yami', 'rich'])
+    db.prepare('INSERT INTO wallets VALUES(?,?,?,NULL)').run(key, 65000, 12)
+    db.prepare('INSERT INTO wallets VALUES(?,?,?,NULL)').run(rich, 3000000, 0)
+    db.exec(`PRAGMA user_version=${version}`)
+    initialize(db, scope)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
+    expect(db.prepare('SELECT interactive,maintenance FROM wallets WHERE space=?').get(key)).toEqual({
+      interactive: DEFAULT_INTERACTIVE_ALLOWANCE,
+      maintenance: 12,
+    })
+    expect(
+      db.prepare('SELECT interactive FROM wallets WHERE space=?').get(rich),
+    ).toEqual({ interactive: DEFAULT_INTERACTIVE_ALLOWANCE })
+    initialize(db, scope)
+    expect(
+      db.prepare('SELECT interactive FROM wallets WHERE space=?').get(rich),
+    ).toEqual({ interactive: DEFAULT_INTERACTIVE_ALLOWANCE })
+    db.close()
+  }
 })

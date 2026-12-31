@@ -298,7 +298,9 @@ export function psychology(
       rows,
       domainKey(domain),
       at,
-      Math.max(0, 1 - Number(wallet.interactive) / (4 * capacity)),
+      wallet.interactive === null
+        ? 0
+        : Math.max(0, 1 - Number(wallet.interactive) / (4 * capacity)),
       Number(wallet.conflicts),
       controls,
       inspect(at),

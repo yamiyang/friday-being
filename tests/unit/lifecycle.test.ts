@@ -365,7 +365,7 @@ test('early dreams can finish during an active inference without changing its re
   await a.send({ ...turn, event: 'live' }, m.provider)
   m.verify()
   expect(m.inputs[0]!.context).toEqual(m.inputs[1]!.context)
-  expect(a.balance().interactive).toBe(before - 8)
+  expect(a.balance().interactive).toBe(before! - 8)
   expect(a.psyche().fatigue).toBeCloseTo(0.09)
   expect(db.prepare("SELECT count(*) AS n FROM life_v1 WHERE kind='dream'").get()!.n).toBe(1)
   db.close()

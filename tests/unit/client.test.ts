@@ -95,7 +95,7 @@ test('opens one CLI identity and forwards native events and memory without addin
   ])
   const copy = library.open({ ...identity, persona: 'changed' })
   const report = copy.inspect('one')
-  expect(report.balance.interactive).toBe(2457597)
+  expect(report.balance.interactive).toBeNull()
   expect(report.learned[0]?.text).toBe('Dune')
   expect(report.recent).toHaveLength(1)
   expect(report.life.contacts).toBe(1)
