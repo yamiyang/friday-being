@@ -359,3 +359,77 @@ test('maps Being step limit exhaustion to a distinct error code', async () => {
   })
   expect(transport).toHaveBeenCalledTimes(100)
 }, 20000)
+
+const mode = (home: string) => join(home, '.friday', 'local-body.json')
+test('the saved mode reaches an open conversation on its next message', async () => {
+  const { home, library, connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  expect(library.body()).toEqual({
+    available: true,
+    terminal: true,
+    root: home,
+    policy: { relationship: 'shared' },
+  })
+  const review = vi.fn((event: any) => {
+    if (event.type === 'approval') queueMicrotask(() => p.approve('one', event.id, true))
+  })
+  const asked = () => review.mock.calls.filter(([e]) => e.type === 'approval').length
+  async function edit() {
+    review.mockClear()
+    transport
+      .mockResolvedValueOnce(tool('fs_write', { path: 'package.json', content: '{}' }))
+      .mockResolvedValueOnce(tool('fs_read', { path: 'package.json' }))
+      .mockResolvedValueOnce(answer())
+    expect(await p.send('one', 'edit', review, signal)).toMatchObject({ type: 'done' })
+    return asked()
+  }
+  expect(await edit()).toBe(1)
+  expect(library.lend('private').policy).toEqual({ relationship: 'private' })
+  expect(await edit()).toBe(0)
+  const lease = library.lend('borrowed', 1).policy
+  expect(lease).toMatchObject({ relationship: 'borrowed', expiresAt: expect.any(Number) })
+  expect(await edit()).toBe(2)
+  library.lend('shared')
+  expect(await edit()).toBe(1)
+  expect(() => library.lend('borrowed')).toThrow('INVALID_LOCAL_POLICY')
+  expect(library.body().policy).toEqual({ relationship: 'shared' })
+  const reopened = openLibrary(home, {}, home)
+  clean.push(reopened.close)
+  library.lend('private')
+  expect(reopened.body().policy).toEqual({ relationship: 'private' })
+})
+test('an ended lease removes the workspace and keeps the conversation', async () => {
+  const { home, library, connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  library.lend('private')
+  const p = connect()
+  transport.mockImplementation(async () => answer())
+  await p.send('one', 'hi', vi.fn(), signal)
+  writeFileSync(
+    mode(home),
+    JSON.stringify({ version: 1, relationship: 'borrowed', expiresAt: 1 }),
+    { mode: 0o600 },
+  )
+  expect(p.tools).toEqual(['memory.read', 'memory.remember', 'introspect'])
+  expect(await p.send('one', 'still there?', vi.fn(), signal)).toMatchObject({ type: 'done' })
+  const names = transport.mock.calls.map(([, i]) =>
+    JSON.parse(String(i!.body)).tools.map((t: any) => t.function.name),
+  )
+  expect(names[0]).toContain('fs_write')
+  expect(names[1]).not.toContain('fs_write')
+})
+test('an unreadable mode closes the workspace until the owner saves another', async () => {
+  const { home, library, connect, transport } = fixture()
+  writeFileSync(mode(home), 'broken')
+  const p = connect()
+  expect(library.body().policy).toBeNull()
+  expect(p.tools).not.toContain('fs.read')
+  expect(await p.send('one', 'hi', vi.fn(), signal)).toEqual({
+    type: 'error',
+    code: 'BODY_UNAVAILABLE',
+  })
+  expect(transport).not.toHaveBeenCalled()
+  expect(p.busy()).toBe(false)
+  library.lend('shared')
+  transport.mockResolvedValueOnce(answer())
+  expect(await p.send('one', 'hi', vi.fn(), signal)).toMatchObject({ type: 'done' })
+})

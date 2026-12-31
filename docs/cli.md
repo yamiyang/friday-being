@@ -34,6 +34,18 @@ Ordinary file reads, edits and simple inspections such as `pwd`, `ls` and `git s
 
 A command runs with your account permissions and can reach outside the project. Set `FRIDAY_LOCAL_EXEC=0` to remove the terminal. Set `FRIDAY_BEING_BODY=none` before launching either app for a conversation without workspace tools. In the CLI, use `--no-body` to remove both file and terminal tools while retaining private memory and introspection. Use `--trust` only when you intend to skip all Body confirmations for that invocation. For one-shot use, place either flag after `run` and before the message. The flags are mutually exclusive.
 
+### Change what Friday may do
+
+Shared is the default. Friday Agent saves a different mode for this account, and Friday Being and Friday Chat follow it.
+
+```sh
+friday body mode private
+friday body mode borrowed --hours 8
+friday body mode shared
+```
+
+`private` gives every individual on this account full trust. File changes and host commands run without confirmation. `borrowed` asks before each action and ends after 1 to 720 hours. After that the conversation continues with no workspace tools until you choose again. The mode lives in `~/.friday/local-body.json`. A change applies to the next message and starts a fresh context window. Long-term memory is unaffected.
+
 ## Let Friday rest between conversations
 
 An individual starts dormant. The first admitted private message wakes it. Open a second terminal and run `friday-being start` to keep a local clock running while chat is closed. You can inspect the same individual from either terminal.
@@ -95,7 +107,7 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ```sh
 pnpm pack:cli
-npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.5.tgz
+npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.6.tgz
 friday-being chat
 friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat

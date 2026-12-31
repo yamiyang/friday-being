@@ -147,6 +147,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       db,
       { name, gender: '', persona: '' },
       host.env,
+      host.home,
       host.cwd,
       host.now,
       { generate: (input, opts) => reviewer.generate(input, opts) },
@@ -222,7 +223,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
     const model = connect(host)
     reviewer = model.reviewer
     error = 'Cannot share this directory. Start in a project or pass --no-body.'
-    const access = person.access(view.session, review)
+    person.access(view.session, review)
     error = 'Unable to complete this request. Check the input and local status.'
     let last: { event: string; revision: number } | undefined
     function describe() {
@@ -260,7 +261,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
         { ...view, event, domain, user },
         model.provider,
         undefined,
-        access,
+        person.access(view.session, review),
       )
       if (result.status === 'completed') {
         last = { event, revision: 0 }
@@ -318,11 +319,20 @@ export async function main(argv: string[], host: Host): Promise<number> {
     }
     try {
       if (command === 'run') return await send(arg!)
+      const lent = person.lent()
       print(
-        person.shared
-          ? 'LocalBody (shared · current directory) · host commands are not sandboxed' +
+        lent
+          ? 'LocalBody (' +
+              lent.relationship +
+              ' · current directory' +
+              (lent.relationship === 'borrowed'
+                ? ' · until ' + new Date(lent.expiresAt).toISOString()
+                : '') +
+              ') · host commands are not sandboxed' +
               (mode === '--trust' ? ' · FULL TRUST' : '')
-          : 'No Body',
+          : person.shared
+            ? 'No Body · the LocalBody lease has ended · change it with friday body mode'
+            : 'No Body',
       )
       print('Friday Being · ' + JSON.stringify(name) + ' · private memory on')
       print('Available output tokens: ' + person.balance().interactive)
@@ -367,6 +377,8 @@ export async function main(argv: string[], host: Host): Promise<number> {
   } catch (e) {
     if (e instanceof Error && e.message === 'INVALID_CRITIC_LIMIT')
       error = 'Set FRIDAY_BEING_CRITIC_TOKENS to a nonnegative integer.'
+    if (e instanceof Error && e.message === 'INVALID_LOCAL_POLICY')
+      error = 'Cannot read the LocalBody mode. Save one with friday body mode or pass --no-body.'
     if (e instanceof Error && e.message === 'KEYCHAIN_UNAVAILABLE')
       error =
         'Unable to read the configured macOS Keychain entry. Check that your login keychain is unlocked.'

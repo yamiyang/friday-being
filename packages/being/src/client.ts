@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { openPersonal } from './personal.js'
+import {
+  createLocalPolicy,
+  openPersonal,
+  readLocalPolicy,
+  saveLocalPolicy,
+  type LocalPolicy,
+} from './personal.js'
+import type { BodyAccess } from './index.js'
 import { openAICompatible, type ModelProvider, type CompatibleOptions } from 'fridai-sdk'
 
 export interface Identity {
@@ -28,6 +35,14 @@ export type Reply =
   | { type: 'done'; steps: number; used: number; output: string }
   | { type: 'error'; code: string }
 
+// Null means the saved mode is unreadable. LocalBody stays closed until the owner picks one.
+export interface BodySettings {
+  available: boolean
+  terminal: boolean
+  root: string
+  policy: LocalPolicy | null
+}
+
 export function validateProvider(provider: Provider) {
   openAICompatible(provider)
 }
@@ -51,10 +66,29 @@ export function openLibrary(home: string, env: NodeJS.ProcessEnv, cwd = resolve(
       .all() as unknown as Identity[]
   }
   const resources = new Set<() => void>()
+  function body(): BodySettings {
+    let policy: LocalPolicy | null = null
+    try {
+      policy = readLocalPolicy(home)
+    } catch {
+      // Report the unreadable mode so the owner can replace it.
+    }
+    return {
+      available: env.FRIDAY_BEING_BODY !== 'none',
+      terminal: (env.FRIDAY_LOCAL_EXEC ?? '1') === '1',
+      root: cwd,
+      policy,
+    }
+  }
   return {
     list,
+    body,
+    lend(relationship: unknown, hours?: unknown) {
+      saveLocalPolicy(home, createLocalPolicy(relationship, hours))
+      return body()
+    },
     open: (identity: Identity, config?: Provider) =>
-      connectBeing(db, identity, env, cwd, resources, config),
+      connectBeing(db, identity, env, home, cwd, resources, config),
     close: () => {
       for (const release of resources) release()
       resources.clear()
@@ -78,6 +112,7 @@ function connectBeing(
   db: DatabaseSync,
   identity: Identity,
   env: NodeJS.ProcessEnv,
+  home: string,
   cwd: string,
   resources: Set<() => void>,
   config?: Provider,
@@ -90,7 +125,7 @@ function connectBeing(
       model: env.FRIDAY_BEING_CRITIC_MODEL || config.model,
       allowTextStop: true,
     })
-  const person = openPersonal(db, identity, env, cwd, Date.now, reviewer)
+  const person = openPersonal(db, identity, env, home, cwd, Date.now, reviewer)
   const { scope } = person
   const space = JSON.stringify([scope.tenant, scope.owner, scope.id])
   function inspect(session: string) {
@@ -191,30 +226,34 @@ function connectBeing(
         }
       },
     }
+    const review: BodyAccess['review'] = ({ name, args }) =>
+      new Promise<boolean>((resolve) => {
+        const cancel = () => finish(false)
+        function finish(allow: boolean) {
+          signal.removeEventListener('abort', cancel)
+          pending = undefined
+          resolve(allow)
+        }
+        pending = { session, id: action, finish }
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+          signal.throwIfAborted()
+          emit({ type: 'approval', name, args, id: action })
+        } catch {
+          cancel()
+        }
+      })
+    let access: BodyAccess | undefined
+    try {
+      access = person.access(session, review)
+    } catch {
+      return { type: 'error', code: 'BODY_UNAVAILABLE' }
+    }
     const result = await person.send(
       { user, session, domain, event: randomUUID(), audience: 'owner' },
       visible,
       signal,
-      person.access(
-        session,
-        ({ name, args }) =>
-          new Promise<boolean>((resolve) => {
-            const cancel = () => finish(false)
-            function finish(allow: boolean) {
-              signal.removeEventListener('abort', cancel)
-              pending = undefined
-              resolve(allow)
-            }
-            pending = { session, id: action, finish }
-            signal.addEventListener('abort', cancel, { once: true })
-            try {
-              signal.throwIfAborted()
-              emit({ type: 'approval', name, args, id: action })
-            } catch {
-              cancel()
-            }
-          }),
-      ),
+      access,
     )
     if (result.status === 'unsettled') person.hold(result.event)
     if (result.status === 'completed')
@@ -233,7 +272,9 @@ function connectBeing(
     }
   }
   return {
-    tools: person.tools,
+    get tools() {
+      return person.tools()
+    },
     approve,
     send,
     inspect,

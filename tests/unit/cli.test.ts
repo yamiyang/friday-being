@@ -726,7 +726,10 @@ test('chat reports the Being step limit clearly', async () => {
               {
                 id: 'c',
                 type: 'function',
-                function: { name: 'memory_read', arguments: JSON.stringify({ ref: 'memory:directory' }) },
+                function: {
+                  name: 'memory_read',
+                  arguments: JSON.stringify({ ref: 'memory:directory' }),
+                },
               },
             ],
           },
@@ -740,3 +743,43 @@ test('chat reports the Being step limit clearly', async () => {
   expect(result.output).toContain('Step limit reached')
   expect(transport).toHaveBeenCalledTimes(100)
 }, 20000)
+
+function lend(home: string, value: object | string) {
+  mkdirSync(join(home, '.friday'), { recursive: true })
+  writeFileSync(
+    join(home, '.friday', 'local-body.json'),
+    typeof value === 'string' ? value : JSON.stringify({ version: 1, ...value }),
+    { mode: 0o600 },
+  )
+}
+test('a saved full trust mode runs sensitive writes without a terminal', async () => {
+  const { home, run, transport } = session()
+  lend(home, { relationship: 'private' })
+  transport.mockResolvedValueOnce(writeFileCall('package.json'))
+  expect((await run(['run', 'save'])).code).toBe(0)
+  expect(readFileSync(join(home, 'package.json'), 'utf8')).toBe('test')
+  expect((await run([], env, '/exit\n')).output).toContain('LocalBody (private')
+})
+test('a lease reviews ordinary writes and shows when it ends', async () => {
+  const { home, run, transport } = session()
+  lend(home, { relationship: 'borrowed', expiresAt: 5000 })
+  transport.mockResolvedValueOnce(writeFileCall('hello.txt'))
+  expect((await run(['run', 'save'])).code).toBe(1)
+  expect(() => statSync(join(home, 'hello.txt'))).toThrow()
+  expect((await run([], env, '/exit\n')).output).toContain(
+    'LocalBody (borrowed · current directory · until 1970-01-01T00:00:05.000Z)',
+  )
+})
+test('an ended lease chats without a Body and an unreadable mode stops', async () => {
+  const { home, run, transport } = session()
+  lend(home, { relationship: 'borrowed', expiresAt: 42 })
+  const ended = await run([], env, 'hi\n/exit\n')
+  expect(ended.code).toBe(0)
+  expect(ended.output).toContain('lease has ended')
+  const { tools } = JSON.parse(String(transport.mock.calls[0]![1]!.body))
+  expect(tools.map((t: any) => t.function.name)).not.toContain('fs_read')
+  lend(home, '{')
+  const broken = await run(['run', 'hi'])
+  expect(broken).toMatchObject({ code: 2, output: expect.stringContaining('friday body mode') })
+  expect((await run(['run', '--no-body', 'hi'])).code).toBe(0)
+})

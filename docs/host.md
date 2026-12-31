@@ -22,7 +22,9 @@ Import `openLibrary` from `friday-being/client`. The trusted launcher calls `ope
 
 Call `library.open(identity, provider)` for a connection. Read `connection.tools` to display its capabilities. Forward each turn through `connection.send(session, message, emit, signal)`. A pending `approval` event uses the matching tool ID. Relay the authenticated owner’s choice to `connection.approve(session, id, allow)`. A stale or mismatched decision returns false. Aborting the turn cancels a pending review. On shutdown abort live streams, wait for them to finish, await `connection.drain()` and then call `library.close()`.
 
-Opening an identity for inspection never grants file access. A new conversation replaces the previous grant. Use `FRIDAY_LOCAL_EXEC=0` to disable commands or `FRIDAY_BEING_BODY=none` to omit the workspace. The browser cannot grant itself trust.
+Opening an identity for inspection never grants file access. A new conversation replaces the previous grant. Use `FRIDAY_LOCAL_EXEC=0` to disable commands or `FRIDAY_BEING_BODY=none` to omit the workspace.
+
+`library.body()` reports the saved [LocalBody mode](cli.md#change-what-friday-may-do), the workspace root and the host opt-outs. A null policy means the file is unreadable and LocalBody stays closed. `library.lend(relationship, hours?)` saves another mode for the whole account. Call it only for an explicit choice by the authenticated owner. Never expose it to the model. It cannot override a host opt-out.
 
 ## macOS Keychain
 
