@@ -31,6 +31,7 @@ const person = (id: string, extra: Partial<Person> = {}): Person => ({
 })
 const done = (output = 'ok'): Outcome => ({ status: 'completed', output, usage: 1 })
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+const never = new AbortController().signal
 
 // An in-memory relay. The sender identity comes from the wire and never from content.
 function wire(endToEnd = true) {
@@ -235,7 +236,7 @@ test('an instruction from the owner reaches one contact, and the host reviews th
   const answers: unknown[] = []
   const respond: SocialOptions['respond'] = async (_, access) => {
     for (const action of [to('bob'), to('bob'), to('eve'), other])
-      answers.push(await access.review!(action))
+      answers.push(await access.review!(action, never))
     return done()
   }
   const boss = person('boss', { owner: true })
@@ -623,9 +624,9 @@ test('canceling a task stops waiting for the owner of a Body', async () => {
       owner: () => 'carol',
     }),
     respond: async (_, access) => {
-      answers.push(await access.review!(writing().action))
+      answers.push(await access.review!(writing().action, never))
       // The turn is already canceled here, so a second request must not wait at all.
-      answers.push(await access.review!(writing().action))
+      answers.push(await access.review!(writing().action, never))
       return { status: 'cancelled', usage: 0 }
     },
   })
