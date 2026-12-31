@@ -1,6 +1,6 @@
 {
   "name": "friday-being",
-  "version": "0.9.0-alpha.2",
+  "version": "0.9.0-alpha.3",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.20.0",
@@ -26,7 +26,7 @@
     "pack:cli": "pnpm build && node scripts/pack-cli.mjs"
   },
   "dependencies": {
-    "fridai-sdk": "file:vendor/fridai-sdk-3.3.0-alpha.2.tgz"
+    "fridai-sdk": "file:vendor/fridai-sdk-3.3.0-alpha.3.tgz"
   },
   "devDependencies": {
     "vitest": "5.1.2",

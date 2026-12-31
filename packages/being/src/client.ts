@@ -111,6 +111,7 @@ const causes = new Map([
   ['budget_exhausted', 'BUDGET_EXHAUSTED'],
   ['CONTEXT_LIMIT', 'CONTEXT_LIMIT'],
   ['turn_timeout', 'TURN_TIMEOUT'],
+  ['output_limit', 'OUTPUT_LIMIT'],
   ['transport_error', 'PROVIDER_NETWORK'],
   ['invalid_response', 'PROVIDER_RESPONSE'],
   ['timeout', 'PROVIDER_TIMEOUT'],
