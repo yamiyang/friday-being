@@ -310,18 +310,10 @@ export async function main(argv: string[], host: Host): Promise<number> {
       return new Promise<boolean>((resolve) => {
         const closed = () => resolve(false)
         reader.once('close', closed)
-        reader.question(
-          'Approve ' +
-            (action.args.body ? '' : 'LocalBody ') +
-            action.name +
-            ' ' +
-            args +
-            '? [y/N] ',
-          (answer) => {
-            reader.off('close', closed)
-            resolve(/^(y|yes)$/i.test(answer.trim()))
-          },
-        )
+        reader.question('Approve ' + action.name + ' ' + args + '? [y/N] ', (answer) => {
+          reader.off('close', closed)
+          resolve(/^(y|yes)$/i.test(answer.trim()))
+        })
       })
     }
     try {
