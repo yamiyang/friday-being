@@ -688,3 +688,27 @@ test('a turn may take 999 minutes, then an unanswered approval ends with an expl
   expect(existsSync(join(home, 'package.json'))).toBe(false)
   expect(p.busy()).toBe(false)
 })
+
+test('a silent model and an endless one both end with an explanation and no help from the client', async () => {
+  const { library, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = library.open(identity, { ...model, transport, stream: true, timeoutMs: 50 })
+  transport.mockImplementationOnce(() => new Promise(() => {}))
+  expect(await p.send('one', '你好', vi.fn(), signal)).toEqual(
+    failure('PROVIDER_TIMEOUT', /^模型服务响应超时/),
+  )
+  const chunk = new TextEncoder().encode(
+    'data: ' + JSON.stringify({ choices: [{ delta: { content: 'x'.repeat(300000) } }] }) + '\n\n',
+  )
+  const cancel = vi.fn()
+  transport.mockResolvedValueOnce(
+    new Response(new ReadableStream({ pull: (c) => c.enqueue(chunk), cancel }), {
+      headers: { 'content-type': 'text/event-stream' },
+    }),
+  )
+  const q = library.open(identity, { ...model, transport, stream: true })
+  expect(await q.send('one', '你好', vi.fn(), signal)).toEqual(
+    failure('OUTPUT_LIMIT', /^输出超过上限，已停止。$/),
+  )
+  expect(cancel).toHaveBeenCalledOnce()
+  expect(q.busy()).toBe(false)
+})
