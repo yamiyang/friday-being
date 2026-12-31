@@ -130,7 +130,7 @@ The archive bundles the V3.1 Agent SDK. Friday is the default individual. Changi
 | `friday-being hold EVENT`           | Keep a stopped turn’s reserve and unblock the next turn                      |
 | `friday-being reconcile EVENT USED` | Settle an interrupted turn with the event ID and verified total output usage |
 
-Each new CLI individual starts with 819,200 interactive output tokens and zero maintenance allowance. Each turn reserves 204,800 output tokens for up to one hundred calls. This local guard excludes input costs and cannot cap the provider bill. The balance persists across launches. Funding changes only the local limit.
+Each new CLI individual starts with 2,457,600 interactive output tokens and zero maintenance allowance. Each turn reserves 614,400 output tokens for up to three hundred calls. This local guard excludes input costs and cannot cap the provider bill. The balance persists across launches. Funding changes only the local limit.
 
 If a request ends without reliable usage, the CLI keeps its full reservation under `held` and lets you send a new message with the remaining balance. It never retries automatically. Once the gateway confirms the total output usage for that turn, use `reconcile` to recover any unused tokens. If a crash or an older CLI left a `pending` event, confirm the original process has stopped before using `hold`.
 

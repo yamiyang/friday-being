@@ -78,7 +78,7 @@ export type Outcome =
   | { status: State['status']; output: string; usage: number }
 
 const active = new Set<{ database: DatabaseSync | string; key: string }>()
-const DEFAULT_STEPS = 100
+export const DEFAULT_STEPS = 300
 
 // The terms of a loan, without identifiers that change on restart. A conversation continues
 // after a restart, but never into a turn with other or withdrawn access.

@@ -36,7 +36,8 @@ export function closeWindows(db: DatabaseSync, space: string, session?: string) 
   else db.prepare('DELETE FROM window_v1 WHERE space=? AND session=?').run(space, session)
 }
 
-export const DEFAULT_INTERACTIVE_ALLOWANCE = 819200
+// One turn reserves 300 steps times 2,048 output tokens. Keep four turns of headroom.
+export const DEFAULT_INTERACTIVE_ALLOWANCE = 4 * 300 * 2048
 export interface OwnerScope {
   tenant: string
   owner: string
@@ -81,21 +82,22 @@ export function initialize(
  CREATE TABLE wallets(space TEXT PRIMARY KEY,interactive INTEGER,maintenance INTEGER,pending TEXT) STRICT;
  CREATE TABLE runs(space TEXT,event TEXT,activity TEXT,reserved INTEGER,charged INTEGER,PRIMARY KEY(space,event)) STRICT;
  PRAGMA application_id=1179796039;
- PRAGMA user_version=2;
+ PRAGMA user_version=3;
  COMMIT;`)
   } else if (
-    (version !== 1 && version !== 2) ||
+    (version !== 1 && version !== 2 && version !== 3) ||
     db.prepare('PRAGMA application_id').get()!.application_id !== 1179796039
   )
     throw Error('UNSUPPORTED_STORE')
-  if (version === 1)
+  if (version > 0 && version < 3)
     atomic(db, () => {
-      // Version 1 seeded 65,536 interactive tokens, less than one 100-step turn reserve.
+      // Version 1 seeded 65,536 interactive tokens and version 2 seeded 819,200,
+      // less than the new default for four 300-step turns.
       db.prepare('UPDATE wallets SET interactive=? WHERE interactive<?').run(
         DEFAULT_INTERACTIVE_ALLOWANCE,
         DEFAULT_INTERACTIVE_ALLOWANCE,
       )
-      db.exec('PRAGMA user_version=2')
+      db.exec('PRAGMA user_version=3')
     })
   db.exec(`CREATE TABLE IF NOT EXISTS window_v1(id INTEGER PRIMARY KEY AUTOINCREMENT,space TEXT,session TEXT,audience TEXT,view TEXT,UNIQUE(space,session,audience)) STRICT;
  CREATE TABLE IF NOT EXISTS message_v1(window INTEGER,id INTEGER,turn INTEGER,role TEXT,tool TEXT,content TEXT,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;
