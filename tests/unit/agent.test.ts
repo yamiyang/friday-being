@@ -6,7 +6,7 @@ import { script, directory, read } from '../script.js'
 
 const scope = { tenant: 'acme', owner: 'yami', id: 'a' }
 const identity = { name: 'Alice', gender: 'female', persona: 'confidential role' }
-const options = { identity, scope, teamNotes, now: () => 42, allowance: { interactive: 1000 } }
+const options = { identity, scope, teamNotes, now: () => 42, allowance: { interactive: 1000 }, steps: 3 }
 const turn = { event: 'q1', audience: 'owner', session: 'first', user: 'receipt' } as const
 const note = {
   id: 'incident',
@@ -351,6 +351,8 @@ test('a personal chat can raise the completion limit above 64 and add interactiv
     expect(() => a.fund(n)).toThrow('INVALID_BUDGET')
   for (const maxOutput of [0, -1, NaN, Number.MAX_SAFE_INTEGER])
     expect(() => openBeing(db, { ...options, maxOutput })).toThrow('INVALID_BUDGET')
+  for (const steps of [0, -1, NaN, Infinity])
+    expect(() => openBeing(db, { ...options, steps })).toThrow('INVALID_BUDGET')
   m.verify()
   db.close()
 })
@@ -359,7 +361,7 @@ const lookup = (ref: string) => () => ({
   kind: 'tool' as const,
   action: { name: 'memory.read', args: { ref } },
 })
-test('a directory lookup returns scoped headers, a valid read and a final text-only model step', async () => {
+test('a directory lookup returns scoped headers, a valid read and a final model step', async () => {
   const db = new DatabaseSync(':memory:')
   const a = openBeing(db, options)
   a.record(note)
@@ -376,8 +378,7 @@ test('a directory lookup returns scoped headers, a valid read and a final text-o
   expect(JSON.stringify(index)).not.toContain(note.detail)
   expect(m.inputs[1]!.tools).toContain('memory.read')
   expect(m.inputs[2]!.history[1]!.result).toContain(note.detail)
-  expect(m.inputs[2]!.definitions).toEqual([])
-  expect(m.inputs[2]!.tools).toEqual([])
+  expect(m.inputs[2]!.tools).toContain('memory.read')
   expect(a.balance().interactive).toBe(988)
   db.close()
 })
@@ -418,3 +419,46 @@ test('team directory requests never list private entries', async () => {
   ).toEqual(teamNotes.map((n) => n.label))
   db.close()
 })
+
+test('Being limits the Agent through public limits and receives step_limit_reached', async () => {
+  const db = new DatabaseSync(':memory:')
+  const a = openBeing(db, options)
+  let calls = 0
+  const result = await a.send(turn, {
+    async *generate() {
+      calls++
+      yield {
+        type: 'completed',
+        usage: 1,
+        reply: { kind: 'tool', action: { name: 'memory.read', args: { ref: 'memory:directory' } } },
+      }
+    },
+  })
+  expect(result).toMatchObject({ status: 'failed', output: 'step_limit_reached', usage: 3 })
+  expect(calls).toBe(3)
+  db.close()
+})
+
+test('Being defaults to one hundred steps through the public Agent limits', async () => {
+  const db = new DatabaseSync(':memory:')
+  const a = openBeing(db, {
+    scope,
+    identity,
+    now: () => 42,
+    allowance: { interactive: 6400 },
+  })
+  let calls = 0
+  const result = await a.send(turn, {
+    async *generate() {
+      calls++
+      yield {
+        type: 'completed',
+        usage: 1,
+        reply: { kind: 'tool', action: { name: 'memory.read', args: { ref: 'memory:directory' } } },
+      }
+    },
+  })
+  expect(result).toMatchObject({ status: 'failed', output: 'step_limit_reached', usage: 100 })
+  expect(calls).toBe(100)
+  db.close()
+}, 15000)

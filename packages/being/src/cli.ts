@@ -271,8 +271,13 @@ export async function main(argv: string[], host: Host): Promise<number> {
         print('Insufficient output allowance. Use status or fund AMOUNT.')
         return 1
       }
-      if (result.status === 'failed' && result.output === 'denied') {
-        print('Action denied. This turn has stopped.')
+      const stopped: Record<string, string> = {
+        denied: 'Action denied. This turn has stopped.',
+        step_limit_reached: 'Step limit reached. This turn stopped before finishing.',
+        budget_exhausted: 'Output token budget exhausted. Use status or fund AMOUNT.',
+      }
+      if (result.status === 'failed' && Object.hasOwn(stopped, result.output)) {
+        print(stopped[result.output]!)
         return command === 'chat' ? 0 : 1
       }
       if (result.status !== 'unsettled') {

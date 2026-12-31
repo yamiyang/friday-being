@@ -36,6 +36,8 @@ export interface Options {
   allowance?: Allowance
   teamNotes?: readonly Note[]
   maxOutput?: number
+  /** Maximum model calls for one turn. */
+  steps?: number
   learnFromOwner?: boolean
   timeZone?: string
   critic?: CriticOptions
@@ -58,7 +60,7 @@ export type Outcome =
   | { status: State['status']; output: string; usage: number }
 
 const active = new Set<{ database: DatabaseSync | string; key: string }>()
-const steps = 3
+const DEFAULT_STEPS = 100
 
 export function openBeing(
   db: DatabaseSync,
@@ -72,9 +74,16 @@ export function openBeing(
     critic: criticOptions,
     timeZone,
     maxOutput: reserve = 64,
+    steps = DEFAULT_STEPS,
   }: Options,
 ) {
-  if (!Number.isSafeInteger(reserve * steps) || !Number.isSafeInteger(reserve) || reserve < 1)
+  if (
+    !Number.isSafeInteger(steps) ||
+    steps < 1 ||
+    !Number.isSafeInteger(reserve) ||
+    reserve < 1 ||
+    !Number.isSafeInteger(reserve * steps)
+  )
     throw Error('INVALID_BUDGET')
   const store = initialize(db, scope, identity)
   const individual = digest(store.key)
@@ -164,7 +173,6 @@ export function openBeing(
     if (learn) grants.push('memory.remember')
     if (internal) grants.push('introspect')
     let observed = 0
-    let calls = 0
     let visible: ReturnType<typeof graph.directory>
     const plugin: Plugin = {
       name: 'being.memory',
@@ -270,16 +278,7 @@ export function openBeing(
           usage += e.usage
         }
       },
-      provider: {
-        generate(input, options) {
-          // Reserve the last budgeted request for the answer after tool use.
-          const final = ++calls === steps
-          return provider.generate(
-            final ? { ...input, tools: [], definitions: [] } : input,
-            options,
-          )
-        },
-      },
+      provider,
       previous,
       plugins: [plugin],
       grants,

@@ -253,7 +253,7 @@ packages:
         optional: true
 
   fridai-sdk@file:vendor/fridai-sdk-3.2.0-alpha.3.tgz:
-    resolution: {integrity: sha512-Zt9PRW2rPAeBhxy/rqFXWeMg8nH7JcHzrQHrjxTuyFOzYB4RxM+sAYT1XJXFboo+uis4qG0CfE84DmwDF7IECQ==, tarball: file:vendor/fridai-sdk-3.2.0-alpha.3.tgz}
+    resolution: {integrity: sha512-tTCZ+FWXIiwOwrfIaCCn+dZwD7AIUDsl45P+5vJw07ZaxwR4t5LDfNYyfxhFWd2yvs98W+BcwL0K3CtuxINOgw==, tarball: file:vendor/fridai-sdk-3.2.0-alpha.3.tgz}
     version: 3.2.0-alpha.3
     engines: {node: '>=22.18'}
 

@@ -29,6 +29,7 @@ export function atomic<T>(db: DatabaseSync, action: () => T) {
   }
 }
 
+export const DEFAULT_INTERACTIVE_ALLOWANCE = 819200
 export interface OwnerScope {
   tenant: string
   owner: string
@@ -73,13 +74,22 @@ export function initialize(
  CREATE TABLE wallets(space TEXT PRIMARY KEY,interactive INTEGER,maintenance INTEGER,pending TEXT) STRICT;
  CREATE TABLE runs(space TEXT,event TEXT,activity TEXT,reserved INTEGER,charged INTEGER,PRIMARY KEY(space,event)) STRICT;
  PRAGMA application_id=1179796039;
- PRAGMA user_version=1;
+ PRAGMA user_version=2;
  COMMIT;`)
   } else if (
-    version !== 1 ||
+    (version !== 1 && version !== 2) ||
     db.prepare('PRAGMA application_id').get()!.application_id !== 1179796039
   )
     throw Error('UNSUPPORTED_STORE')
+  if (version === 1)
+    atomic(db, () => {
+      // Version 1 seeded 65,536 interactive tokens, less than one 100-step turn reserve.
+      db.prepare('UPDATE wallets SET interactive=? WHERE interactive<?').run(
+        DEFAULT_INTERACTIVE_ALLOWANCE,
+        DEFAULT_INTERACTIVE_ALLOWANCE,
+      )
+      db.exec('PRAGMA user_version=2')
+    })
   db.prepare('INSERT OR IGNORE INTO beings(space,name,gender,persona) VALUES(?,?,?,?)').run(
     key,
     name,

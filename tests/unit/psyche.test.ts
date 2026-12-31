@@ -14,7 +14,7 @@ const failure = {
 function fixture() {
   const db = new DatabaseSync(':memory:')
   let time = 1000
-  const options = { scope, now: () => time, allowance: { interactive: 10000 } }
+  const options = { scope, now: () => time, allowance: { interactive: 10000 }, steps: 3 }
   const a = openBeing(db, options)
   return {
     db,

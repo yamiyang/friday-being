@@ -216,12 +216,21 @@ function connectBeing(
           }),
       ),
     )
-    if (result.status === 'failed' && result.output === 'denied')
-      return { type: 'error', code: 'DENIED' }
     if (result.status === 'unsettled') person.hold(result.event)
     if (result.status === 'completed')
       return { type: 'done', steps, used: result.usage, output: result.output }
-    return { type: 'error', code: result.status === 'deferred' ? 'BEING_BUDGET' : code }
+    const failure =
+      result.status === 'failed'
+        ? {
+            denied: 'DENIED',
+            step_limit_reached: 'STEP_LIMIT_REACHED',
+            budget_exhausted: 'BUDGET_EXHAUSTED',
+          }[result.output]
+        : undefined
+    return {
+      type: 'error',
+      code: failure ?? (result.status === 'deferred' ? 'BEING_BUDGET' : code),
+    }
   }
   return {
     tools: person.tools,

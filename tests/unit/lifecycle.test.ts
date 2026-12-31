@@ -15,6 +15,7 @@ function fixture(timeZone = 'UTC') {
     timeZone,
     now: () => at,
     allowance: { interactive: 100000, maintenance: 1000 },
+    steps: 3,
   }
   const a = openBeing(db, options)
   return {

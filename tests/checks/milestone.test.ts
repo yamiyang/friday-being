@@ -29,6 +29,7 @@ const config = (id: string, tenant = 'demo') => ({
   identity: { name: id, gender: '', persona: '' },
   now: () => 100,
   allowance: { interactive: 1000 },
+  steps: 3,
 })
 const view = { audience: 'owner', session: 'one' } as const
 const incident = {

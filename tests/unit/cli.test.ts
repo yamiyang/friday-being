@@ -92,7 +92,7 @@ test('chat uses the existing Friday profile, keeps the conversation and exits wi
   })
   expect(JSON.parse(String(options!.body)).messages.at(-3).content).toBe('ready')
   expect(statSync(join(home, '.friday', 'being', 'memory.sqlite')).mode & 0o777).toBe(0o600)
-  expect((await run(['status'], {})).output).toContain('65522')
+  expect((await run(['status'], {})).output).toContain('819186')
 })
 test('model-requested memory survives another invocation and is private to one named individual', async () => {
   const { run, transport } = session()
@@ -126,7 +126,7 @@ test('model-requested memory survives another invocation and is private to one n
   const body = String(transport.mock.calls[2]![1]?.body)
   expect(body).toContain('color')
   expect(body).not.toContain('green')
-  expect((await run(['fund', '100'], {})).output).toContain('65610')
+  expect((await run(['fund', '100'], {})).output).toContain('819274')
 })
 test('without a valid profile the command fails before opening a connection and never prints secrets', async () => {
   const { run, profile, transport } = session()
@@ -153,22 +153,22 @@ test('after an interrupted turn the CLI can spend the remaining allowance withou
   expect(first.output).toContain('http_503')
   expect(transport).toHaveBeenCalledOnce()
   const status = JSON.parse((await run(['status'], {})).output)
-  expect(status.interactive).toBe(59392)
+  expect(status.interactive).toBe(614400)
   expect(status.pending).toBeNull()
-  expect(status.held).toEqual([{ event: 'event-2', activity: 'interactive', reserved: 6144 }])
+  expect(status.held).toEqual([{ event: 'event-2', activity: 'interactive', reserved: 204800 }])
   expect((await run(['run', 'new message'])).output).toContain('ready')
   expect(transport).toHaveBeenCalledTimes(2)
   expect(String(transport.mock.calls[1]![1]!.body)).not.toContain('hello')
   const settled = await run(['reconcile', 'event-2', '10'], {})
   expect(settled.code).toBe(0)
-  expect(JSON.parse(settled.output)).toMatchObject({ interactive: 65519, held: [] })
+  expect(JSON.parse(settled.output)).toMatchObject({ interactive: 819183, held: [] })
 })
 test('chat stays open after a gateway failure and shows the available balance', async () => {
   const { run, transport } = session()
   transport.mockRejectedValueOnce(new Error('unreachable'))
   const result = await run([], env, 'first\nsecond\n/exit\n')
-  expect(result.output).toContain('65536')
-  expect(result.output).toContain('59392')
+  expect(result.output).toContain('819200')
+  expect(result.output).toContain('614400')
   expect(result.output).toContain('transport_error')
   expect(result.output).toContain('ready')
   expect(result.code).toBe(0)
@@ -213,11 +213,11 @@ test('low funds halt chat before the request and invalid tool arguments never be
   transport.mockImplementation(async () =>
     Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'yes' } }] }),
   )
-  for (let i = 0; i < 29; i++) expect((await run(['run', 'question'])).code).toBe(0)
+  for (let i = 0; i < 300; i++) expect((await run(['run', 'question'])).code).toBe(0)
   const result = await run(['chat'], env, 'question\n')
   expect(result.output).toContain('fund')
   expect(result.code).toBe(1)
-  expect(transport).toHaveBeenCalledTimes(31)
+  expect(transport).toHaveBeenCalledTimes(302)
 })
 test('a blank settlement cannot release a pending reservation', async () => {
   const { run, transport } = session()
@@ -316,7 +316,7 @@ test('an unconfigured host and a host without a Keychain adapter both keep the e
 test('only the owner can park a stopped legacy turn by its exact event without model traffic', async () => {
   const { run, transport, home } = session()
   const initial = JSON.parse((await run(['status'], {})).output)
-  expect(initial).toMatchObject({ interactive: 65536, maintenance: 0, pending: null })
+  expect(initial).toMatchObject({ interactive: 819200, maintenance: 0, pending: null })
   const db = new DatabaseSync(join(home, '.friday', 'being', 'memory.sqlite'))
   const person = openBeing(db, {
     scope: { tenant: 'local', owner: 'self', id: 'Friday' },
@@ -339,9 +339,9 @@ test('only the owner can park a stopped legacy turn by its exact event without m
   const held = await run(['hold', 'old'], {})
   expect(held.code).toBe(0)
   expect(JSON.parse(held.output)).toMatchObject({
-    interactive: 59392,
+    interactive: 614400,
     pending: null,
-    held: [{ event: 'old', reserved: 6144 }],
+    held: [{ event: 'old', reserved: 204800 }],
   })
   expect(transport).not.toHaveBeenCalled()
   expect((await run(['run', 'next'])).output).toContain('ready')
@@ -360,7 +360,7 @@ test('an invalid completion count never reuses an earlier failure or clears anot
   expect(result.output).toContain('invalid_usage')
   const status = JSON.parse((await run(['status'], {})).output)
   expect(status.held).toHaveLength(2)
-  expect(status.interactive).toBe(53248)
+  expect(status.interactive).toBe(409600)
   expect((await run(['reconcile', status.held[0].event, '0'], {})).code).toBe(0)
   expect(JSON.parse((await run(['status'], {})).output).held).toEqual([status.held[1]])
 })
@@ -391,7 +391,7 @@ test('chat controls rate only the delivered turn, correct a rating and rest with
   const state = JSON.parse((await run(['psyche'], {})).output)
   expect(state.preferences.direct).toBe(0)
   expect(state.fatigue).toBe(0)
-  expect((await run(['status'], {})).output).toContain('65529')
+  expect((await run(['status'], {})).output).toContain('819193')
 })
 test('ratings stick to the host domain and an interrupted turn clears the previous target', async () => {
   const { run, transport } = session()
@@ -444,7 +444,7 @@ test('the CLI independently evaluates a correction with the saved provider and n
   const state = JSON.parse((await run(['psyche'], {})).output)
   expect(state.preferences.direct).toBeCloseTo(-0.18)
   const status = JSON.parse((await run(['status'], {})).output)
-  expect(status.interactive).toBe(65522)
+  expect(status.interactive).toBe(819186)
   expect(status.critic).toMatchObject({ dailyTokens: 8192, spent: 62, attempts: 1, accepted: 1 })
 })
 
@@ -713,3 +713,30 @@ test('changing the authorized view during inference stops delivery without retry
   expect(result.code).toBe(1)
   expect(transport).toHaveBeenCalledOnce()
 })
+
+test('chat reports the Being step limit clearly', async () => {
+  const { run, transport } = session()
+  transport.mockImplementation(async () =>
+    Response.json({
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            tool_calls: [
+              {
+                id: 'c',
+                type: 'function',
+                function: { name: 'memory_read', arguments: JSON.stringify({ ref: 'memory:directory' }) },
+              },
+            ],
+          },
+        },
+      ],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    }),
+  )
+  const result = await run(['run', 'loop'])
+  expect(result.code).toBe(1)
+  expect(result.output).toContain('Step limit reached')
+  expect(transport).toHaveBeenCalledTimes(100)
+}, 20000)

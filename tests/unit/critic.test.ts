@@ -23,6 +23,7 @@ function setup(provider?: ModelProvider, dailyTokens = 8192, timeoutMs = 5000) {
     scope,
     now: () => time,
     allowance: { interactive: 10000, maintenance: 300 },
+    steps: 3,
     critic: { provider, dailyTokens, timeoutMs },
   }
   const a = openBeing(db, options)

@@ -12,7 +12,7 @@ The host takes a snapshot at the start of a private interactive turn. The actorâ
 
 **Self-observation.** The model can call `introspect` with an empty object. The result is a fixed phrase for the immediate feeling. It contains no scores, identifiers, causal claims or instructions. Repeated calls in the same turn return the same impression. It travels through the ordinary tool channel. The next conversation pair retains the final answer only. Another individual, a team session, maintenance and the Critic cannot call this tool on the ownerâ€™s behalf.
 
-Reading the snapshot is local. The next inference uses a step from the same three-call allowance. The model chooses whether to call the tool and how to express the result. A model may still speculate. Owner diagnostics remain available through `/psyche` and `friday-being psyche`. The isolated evaluator still receives the chosen strategy as input for attribution.
+Reading the snapshot is local. The next inference uses a step from the same turn allowance. The model chooses whether to call the tool and how to express the result. A model may still speculate. Owner diagnostics remain available through `/psyche` and `friday-being psyche`. The isolated evaluator still receives the chosen strategy as input for attribution.
 
 **Attention.** The following behaviors use the snapshot directly, including on turns with no introspection.
 

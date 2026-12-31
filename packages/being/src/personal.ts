@@ -7,6 +7,7 @@ import {
   type ModelProvider,
 } from 'fridai-sdk'
 import { openBeing, type BodyAccess, type Identity } from './index.js'
+import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
 
 // One policy for trusted personal hosts. Opening an identity for inspection
 // never opens a workspace. The caller chooses the directory outside the turn.
@@ -26,7 +27,8 @@ export function openPersonal(
     now,
     timeZone: env.FRIDAY_BEING_TIMEZONE,
     maxOutput: 2048,
-    allowance: { interactive: 65536 },
+    steps: 100,
+    allowance: { interactive: DEFAULT_INTERACTIVE_ALLOWANCE },
     learnFromOwner: true,
     critic: { provider: reviewer, dailyTokens: Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192) },
   })

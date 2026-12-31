@@ -87,7 +87,7 @@ test('opens one CLI identity and forwards native events and memory without addin
   ])
   const copy = library.open({ ...identity, persona: 'changed' })
   const report = copy.inspect('one')
-  expect(report.balance.interactive).toBe(65533)
+  expect(report.balance.interactive).toBe(819197)
   expect(report.learned[0]?.text).toBe('Dune')
   expect(report.recent).toHaveLength(1)
   expect(report.life.contacts).toBe(1)
@@ -348,3 +348,14 @@ test('native actor sends effort over HTTP and keeps the plan fixed through a too
   expect(requests[0].messages[0]).toEqual(requests[1].messages[0])
   expect(requests[2].messages.at(-1).content).toBe('Content.')
 })
+
+test('maps Being step limit exhaustion to a distinct error code', async () => {
+  const { transport, connect } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  transport.mockImplementation(async () => tool('memory_read', { ref: 'memory:directory' }))
+  const p = connect()
+  expect(await p.send('one', 'loop', vi.fn(), signal)).toEqual({
+    type: 'error',
+    code: 'STEP_LIMIT_REACHED',
+  })
+  expect(transport).toHaveBeenCalledTimes(100)
+}, 20000)

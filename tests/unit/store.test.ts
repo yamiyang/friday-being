@@ -1,4 +1,4 @@
-import { initialize } from '../../packages/being/src/store.js'
+import { initialize, DEFAULT_INTERACTIVE_ALLOWANCE } from '../../packages/being/src/store.js'
 import { expect, test } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 const scope = { tenant: 'acme', owner: 'yami', id: 'alice' }
@@ -6,13 +6,13 @@ const identity = { name: 'Alice', gender: 'female', persona: 'writer' }
 test('the first open creates a versioned SQLite store and only seeds identity once', () => {
   const db = new DatabaseSync(':memory:')
   initialize(db, scope)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 })
   db.close()
 })
 
 test('refuses unsupported versions, unrelated databases and invalid scopes', () => {
   const db = new DatabaseSync(':memory:')
-  db.exec('PRAGMA user_version=2')
+  db.exec('PRAGMA user_version=3')
   expect(() => initialize(db, scope)).toThrow('UNSUPPORTED_STORE')
   db.exec('PRAGMA user_version=0; CREATE TABLE unrelated (id TEXT)')
   expect(() => initialize(db, scope)).toThrow('UNSUPPORTED_STORE')
@@ -156,7 +156,29 @@ test('forgetting a source tombstones all of its siblings even under reassigned s
 })
 test('a store with the right version but wrong application identity is rejected', () => {
   const db = new DatabaseSync(':memory:')
-  db.exec('PRAGMA user_version=1')
+  db.exec('PRAGMA user_version=2')
   expect(() => initialize(db, scope)).toThrow('UNSUPPORTED_STORE')
+  db.close()
+})
+
+test('a version 1 store tops up existing interactive wallets once to the new default', () => {
+  const db = new DatabaseSync(':memory:')
+  initialize(db, scope)
+  const key = JSON.stringify(['acme', 'yami', 'alice'])
+  const rich = JSON.stringify(['acme', 'yami', 'rich'])
+  db.prepare('INSERT INTO wallets VALUES(?,?,?,NULL)').run(key, 65000, 0)
+  db.prepare('INSERT INTO wallets VALUES(?,?,?,NULL)').run(rich, 900000, 0)
+  db.exec('PRAGMA user_version=1')
+  initialize(db, scope)
+  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(key)).toEqual({
+    interactive: DEFAULT_INTERACTIVE_ALLOWANCE,
+  })
+  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(rich)).toEqual({
+    interactive: 900000,
+  })
+  initialize(db, scope)
+  expect(db.prepare('SELECT interactive FROM wallets WHERE space=?').get(rich)).toEqual({
+    interactive: 900000,
+  })
   db.close()
 })
