@@ -47,27 +47,27 @@ All four counters are fully covered in each file. The following are raw covered 
 
 | Source        | Statements |  Branches | Functions |     Lines |
 | ------------- | ---------: | --------: | --------: | --------: |
-| cli.ts        |    205/205 |   162/162 |     18/18 |   184/184 |
+| cli.ts        |    205/205 |   166/166 |     18/18 |   184/184 |
 | client.ts     |    182/182 |   104/104 |     39/39 |   161/161 |
 | critic.ts     |      75/75 |     78/78 |     17/17 |     66/66 |
 | dream.ts      |      34/34 |       8/8 |       9/9 |     26/26 |
 | graph.ts      |      23/23 |     14/14 |       7/7 |     17/17 |
 | hosted.ts     |      33/33 |     22/22 |     14/14 |     29/29 |
-| index.ts      |    235/235 |   164/164 |     55/55 |   197/197 |
-| ledger.ts     |      65/65 |     58/58 |     16/16 |     58/58 |
+| index.ts      |    248/248 |   176/176 |     57/57 |   208/208 |
+| ledger.ts     |      72/72 |     70/70 |     15/15 |     63/63 |
 | lifecycle.ts  |      79/79 |     49/49 |     17/17 |     66/66 |
 | memory.ts     |      74/74 |     67/67 |     19/19 |     63/63 |
 | personal.ts   |      12/12 |     14/14 |       7/7 |     12/12 |
-| psyche.ts     |    134/134 |     79/79 |     21/21 |   118/118 |
+| psyche.ts     |    134/134 |     81/81 |     21/21 |   118/118 |
 | social.ts     |    213/213 |   129/129 |     48/48 |   177/177 |
-| store.ts      |    100/100 |     55/55 |     21/21 |     89/89 |
+| store.ts      |    100/100 |     59/59 |     21/21 |     89/89 |
 | tasks.ts      |      19/19 |       2/2 |     11/11 |     18/18 |
 | web.ts        |      29/29 |     16/16 |       9/9 |     25/25 |
 | transcript.ts |      43/43 |     16/16 |     14/14 |     40/40 |
-| Total         |  1555/1555 | 1037/1037 |   342/342 | 1346/1346 |
+| Total         |  1575/1575 | 1071/1071 |   343/343 | 1362/1362 |
 
 - `pnpm controls` checks empty, incomplete, unimported, omitted and stale coverage, plus a passing control.
-- `pnpm test` builds declarations, checks types and runs 284 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
+- `pnpm test` builds declarations, checks types and runs 285 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
 - `pnpm mutate` rejects 77 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation, contact identity, owner consent, channel encryption and turn order.
 - `pnpm pack:cli` installs the archive offline in an isolated directory, runs the actual command with a synthetic streaming gateway and checks memory, interrupted turns, Critic SSE requests and settlement across separate processes.
 

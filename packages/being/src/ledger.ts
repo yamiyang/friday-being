@@ -1,9 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { atomic, text } from './store.js'
 export type Activity = 'interactive' | 'maintenance'
-export type Allowance = Partial<Record<Activity, number>>
+// `null` means unlimited. Maintenance remains a finite allowance.
+export type Allowance = {
+  interactive?: number | null
+  maintenance?: number
+}
 export interface Balance {
-  interactive: number
+  interactive: number | null
   maintenance: number
   pending: string | null
 }
@@ -12,8 +16,9 @@ export function ledger(
   key: string,
   { interactive = 0, maintenance = 0 }: Allowance = {},
 ) {
-  if (![interactive, maintenance].every((n) => Number.isSafeInteger(n) && n >= 0))
+  if (!(interactive === null || (Number.isSafeInteger(interactive) && interactive >= 0)))
     throw Error('INVALID_BUDGET')
+  if (!Number.isSafeInteger(maintenance) || maintenance < 0) throw Error('INVALID_BUDGET')
   db.prepare('INSERT OR IGNORE INTO wallets VALUES(?,?,?,NULL)').run(key, interactive, maintenance)
   function balance() {
     const row = db
@@ -44,7 +49,8 @@ export function ledger(
         throw Error('DUPLICATE_EVENT')
       const wallet = balance()
       if (wallet.pending) throw Error('PENDING_RUN')
-      if (wallet[activity] < amount) return false
+      const available = wallet[activity]
+      if (available !== null && available < amount) return false
       db.prepare('INSERT INTO runs VALUES(?,?,?,?,NULL)').run(key, event, activity, amount)
       update(activity, -amount, event)
       before?.()
@@ -84,16 +90,14 @@ export function ledger(
     return atomic(db, () => {
       const wallet = balance()
       if (wallet.pending) throw Error('PENDING_RUN')
+      if (!Number.isSafeInteger(amount) || amount <= 0) throw Error('INVALID_BUDGET')
+      if (wallet.interactive === null) return
       const refundable = db
         .prepare(
           "SELECT COALESCE(SUM(reserved),0) AS total FROM runs WHERE space=? AND activity='interactive' AND charged IS NULL",
         )
         .get(key)!
-      if (
-        !Number.isSafeInteger(amount) ||
-        amount <= 0 ||
-        !Number.isSafeInteger(wallet.interactive + amount + Number(refundable.total))
-      )
+      if (!Number.isSafeInteger(wallet.interactive + amount + Number(refundable.total)))
         throw Error('INVALID_BUDGET')
       update('interactive', amount, null)
     })
@@ -113,7 +117,8 @@ export function ledger(
       if (db.prepare('SELECT 1 FROM runs WHERE space=? AND event=?').get(key, event))
         throw Error('DUPLICATE_EVENT')
       const wallet = balance()
-      if (wallet[activity] < amount) return false
+      const available = wallet[activity]
+      if (available !== null && available < amount) return false
       update(activity, -amount, wallet.pending)
       db.prepare('INSERT INTO runs VALUES(?,?,?,?,?)').run(key, event, activity, amount, PREPAID)
       return true

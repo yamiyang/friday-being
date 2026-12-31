@@ -5,7 +5,7 @@ import {
   type ConsentOptions,
   type ModelProvider,
 } from 'fridai-sdk'
-import { openBeing, type BodyAccess, type Identity } from './index.js'
+import { DEFAULT_STEPS, openBeing, type BodyAccess, type Identity } from './index.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
 
 // Agent owns the transfer of every Body. Being only supplies this host's settings.
@@ -45,7 +45,7 @@ export function openPersonal(
     now,
     timeZone: env.FRIDAY_BEING_TIMEZONE,
     maxOutput: 2048,
-    steps: 100,
+    steps: DEFAULT_STEPS,
     // A model with a smaller window needs a smaller value.
     context: Number(env.FRIDAY_BEING_CONTEXT ?? 96000),
     allowance: { interactive: DEFAULT_INTERACTIVE_ALLOWANCE },

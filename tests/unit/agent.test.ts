@@ -446,13 +446,13 @@ test('Being limits the Agent through public limits and receives step_limit_reach
   db.close()
 })
 
-test('Being defaults to one hundred steps through the public Agent limits', async () => {
+test('Being defaults to three hundred steps through the public Agent limits', async () => {
   const db = new DatabaseSync(':memory:')
   const a = openBeing(db, {
     scope,
     identity,
     now: () => 42,
-    allowance: { interactive: 6400 },
+    allowance: { interactive: 19200 },
   })
   let calls = 0
   let notes = 0
@@ -471,13 +471,13 @@ test('Being defaults to one hundred steps through the public Agent limits', asyn
       }
     },
   })
-  // Condensing a full context is charged but is not one of the hundred steps.
+  // Condensing a full context is charged but is not one of the three hundred steps.
   expect(notes).toBeGreaterThan(0)
   expect(result).toMatchObject({
     status: 'failed',
     output: 'step_limit_reached',
-    usage: 100 + notes,
+    usage: 300 + notes,
   })
-  expect(calls).toBe(100)
+  expect(calls).toBe(300)
   db.close()
-}, 15000)
+}, 30000)

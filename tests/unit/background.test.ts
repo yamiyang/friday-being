@@ -174,7 +174,7 @@ test('forgetting a source during preparation cancels it and erases the window', 
     await idle()
   }
   expect(seen).toBeDefined()
-  const before = person.balance().interactive
+  const before = person.balance().interactive!
   person.forget('m', 1)
   await idle()
   expect(seen!.aborted).toBe(true)
@@ -240,7 +240,7 @@ test.each([
   const { db, first } = await seeded()
   const m = model(summary)
   const person = openBeing(db, options)
-  const before = person.balance().interactive
+  const before = person.balance().interactive!
   await send(person, m.provider, 8)
   await idle()
   expect(m.notes).toHaveLength(1)
@@ -267,7 +267,7 @@ test('a summary is skipped when the remaining allowance cannot cover its budget'
   // Leave less than the summary budget but enough to try one more turn.
   db.prepare('UPDATE wallets SET interactive=?').run(300)
   const person = openBeing(db, { ...options, backgroundCompaction: true, maxOutput: 200, steps: 1 })
-  const before = person.balance().interactive
+  const before = person.balance().interactive!
   await send(person, m.provider, 7)
   await idle()
   expect(m.notes).toEqual([])

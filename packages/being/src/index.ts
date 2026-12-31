@@ -84,7 +84,7 @@ export type Outcome =
   | { status: State['status']; output: string; usage: number }
 
 const active = new Set<{ database: DatabaseSync | string; key: string }>()
-const DEFAULT_STEPS = 100
+export const DEFAULT_STEPS = 300
 
 // The terms of a loan, without identifiers that change on restart. A conversation continues
 // after a restart, but never into a turn with other or withdrawn access.
@@ -134,8 +134,10 @@ export function openBeing(
   const windows = transcripts(db, store.key)
   type Preparation = { session: string; abort: AbortController; promise: Promise<void> }
   const preparations = new Map<number, Preparation>()
+  const retryAfter = new Map<number, number>()
   function cancelPreparations() {
     for (const task of preparations.values()) task.abort.abort(Error('CANCELLED'))
+    retryAfter.clear()
   }
   async function drainPreparations() {
     cancelPreparations()
@@ -143,7 +145,10 @@ export function openBeing(
   }
   function backgroundAsk(provider: ModelProvider, signal: AbortSignal): Ask {
     return async (system, user, budget) => {
-      const maxOutput = Math.min(Math.max(reserve, budget * 2), account.balance().interactive)
+      const maxOutput = Math.min(
+        Math.max(reserve, budget * 2),
+        account.balance().interactive ?? Number.POSITIVE_INFINITY,
+      )
       if (maxOutput < budget) return undefined
       const event = 'compaction:' + randomUUID()
       account.claim(event, 'interactive', maxOutput)
@@ -183,26 +188,39 @@ export function openBeing(
     usage: HistoryUsage,
   ) {
     if (!backgroundCompaction || preparations.has(window)) return
+    const wait = retryAfter.get(window)
+    if (wait !== undefined && usage.size <= wait) return
     const abort = new AbortController()
     const archive = windows.archive(window)
     const allowed = new Set(usage.allowed)
     const task: Preparation = { session, abort, promise: Promise.resolve() }
+    let attempted = false
     const run = async () => {
       // Let an immediate shutdown cancel before any model call starts.
       await Promise.resolve()
       await Promise.resolve()
-      await prepareCompaction({
+      const ask = backgroundAsk(provider, abort.signal)
+      return prepareCompaction({
         archive,
         limit: context,
         allowed: (tool) => allowed.has(tool),
         room: usage.room,
-        ask: backgroundAsk(provider, abort.signal),
+        ask: (system, user, budget) => {
+          attempted = true
+          return ask(system, user, budget)
+        },
         signal: abort.signal,
       })
     }
-    task.promise = run().finally(() => {
-      preparations.delete(window)
-    })
+    task.promise = run()
+      .then((prepared) => {
+        if (prepared) retryAfter.delete(window)
+        else if (!abort.signal.aborted && attempted)
+          retryAfter.set(window, usage.size + usage.room * 0.1)
+      })
+      .finally(() => {
+        preparations.delete(window)
+      })
     preparations.set(window, task)
   }
   const account = ledger(db, store.key, allowance)

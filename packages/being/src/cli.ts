@@ -301,7 +301,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
           result.event +
           '.',
       )
-      print('Available output tokens: ' + person.balance().interactive + '. No automatic retry.')
+      print('Available output tokens: ' + (person.balance().interactive ?? 'unlimited') + '. No automatic retry.')
       return command === 'chat' ? 0 : 1
     }
     const reader = createInterface({
@@ -357,7 +357,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
             : 'No Body',
         )
       print('Friday Being · ' + JSON.stringify(name) + ' · private memory on')
-      print('Available output tokens: ' + person.balance().interactive)
+      print('Available output tokens: ' + (person.balance().interactive ?? 'unlimited'))
       print(
         'Critic · ' +
           person.criticStatus().remaining +
