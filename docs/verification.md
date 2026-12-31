@@ -37,32 +37,37 @@ Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Frid
 
 - A model that passed the context fragment ID to `memory.read` used to stop the turn. Tests cover both empty and populated directories, team isolation, unavailable references, a corrected lookup and a final answer within the original call budget.
 
+- Contact tests run two Beings over an in-memory relay and call a scripted third-party agent. They cover forged identities, forged and expired signatures, consent loops, several Bodies with different owners, unaccepted plain channels, cancellation, queue limits and a restart with an open write.
+
 - Version 3 tests cover effort selection, equal-valence impressions, autonomous evaluation, stable recall during a concurrent dream and atomic recovery after failed consolidation. Fatigue no longer prunes recall.
 
 ## Unit measurements
 
 All four counters are fully covered in each file. The following are raw covered and total counts.
 
-| Source       | Statements | Branches | Functions |   Lines |
-| ------------ | ---------: | -------: | --------: | ------: |
-| cli.ts       |    190/190 |  146/146 |     17/17 | 170/170 |
-| client.ts    |      95/95 |    56/56 |     19/19 |   88/88 |
-| critic.ts    |      75/75 |    78/78 |     17/17 |   66/66 |
-| dream.ts     |      34/34 |      8/8 |       9/9 |   26/26 |
-| graph.ts     |      23/23 |    14/14 |       7/7 |   17/17 |
-| hosted.ts    |      33/33 |    22/22 |     14/14 |   29/29 |
-| index.ts     |    159/159 |  120/120 |     38/38 | 138/138 |
-| ledger.ts    |      45/45 |    42/42 |     12/12 |   39/39 |
-| lifecycle.ts |      79/79 |    49/49 |     17/17 |   66/66 |
-| memory.ts    |      74/74 |    67/67 |     19/19 |   63/63 |
-| personal.ts  |      22/22 |    18/18 |       3/3 |   19/19 |
-| psyche.ts    |    134/134 |    79/79 |     21/21 | 118/118 |
-| store.ts     |      85/85 |    46/46 |     18/18 |   77/77 |
-| Total        |  1048/1048 |  745/745 |   211/211 | 916/916 |
+| Source       | Statements | Branches | Functions |     Lines |
+| ------------ | ---------: | -------: | --------: | --------: |
+| cli.ts       |    199/199 |  158/158 |     17/17 |   179/179 |
+| client.ts    |    147/147 |    71/71 |     33/33 |   132/132 |
+| critic.ts    |      75/75 |    78/78 |     17/17 |     66/66 |
+| dream.ts     |      34/34 |      8/8 |       9/9 |     26/26 |
+| graph.ts     |      23/23 |    14/14 |       7/7 |     17/17 |
+| hosted.ts    |      33/33 |    22/22 |     14/14 |     29/29 |
+| index.ts     |    163/163 |  129/129 |     38/38 |   139/139 |
+| ledger.ts    |      45/45 |    42/42 |     12/12 |     39/39 |
+| lifecycle.ts |      79/79 |    49/49 |     17/17 |     66/66 |
+| memory.ts    |      74/74 |    67/67 |     19/19 |     63/63 |
+| personal.ts  |      12/12 |    12/12 |       7/7 |     12/12 |
+| psyche.ts    |    134/134 |    79/79 |     21/21 |   118/118 |
+| social.ts    |    215/215 |  127/127 |     51/51 |   178/178 |
+| store.ts     |      90/90 |    49/49 |     19/19 |     82/82 |
+| tasks.ts     |      20/20 |      2/2 |     12/12 |     19/19 |
+| web.ts       |      29/29 |    16/16 |       9/9 |     25/25 |
+| Total        |  1372/1372 |  923/923 |   302/302 | 1190/1190 |
 
 - `pnpm controls` checks empty, incomplete, unimported, omitted and stale coverage, plus a passing control.
-- `pnpm test` builds declarations, checks types and runs 170 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
-- `pnpm mutate` rejects 42 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation and attention.
+- `pnpm test` builds declarations, checks types and runs 249 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
+- `pnpm mutate` rejects 77 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation, contact identity, owner consent, channel encryption and turn order.
 - `pnpm pack:cli` installs the archive offline in an isolated directory, runs the actual command with a synthetic streaming gateway and checks memory, interrupted turns, Critic SSE requests and settlement across separate processes.
 
 No live provider, encrypted chat import, operating-system crash, distributed lease, external notification delivery or production billing behavior was tested. The [personal host guide](host.md) describes assumptions and recovery limits.

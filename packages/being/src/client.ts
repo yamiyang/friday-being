@@ -4,12 +4,29 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies } from './personal.js'
 import type { BodyAccess } from './index.js'
+import { durableTasks } from './tasks.js'
 import {
   openAICompatible,
   type BodyTransfers,
   type ModelProvider,
+  type VerifyOwner,
   type CompatibleOptions,
 } from 'fridai-sdk'
+
+import { openSocial, type Social, type SocialOptions } from './social.js'
+export type { Authorization, Channel, ChannelPort, Person } from './social.js'
+export { webChannel, type WebChannel, type WebOptions, type WebPeer } from './web.js'
+export { parseConsent, type Consent } from 'fridai-sdk'
+
+export interface ConnectOptions
+  extends Pick<
+    SocialOptions,
+    'self' | 'contacts' | 'channels' | 'sign' | 'verify' | 'peerTurnsPerDay' | 'replyWaitMs'
+  > {
+  /** The contact who owns this Being and lends it Bodies. Only this contact can consent. */
+  owner?: string
+}
+export type Connection = Pick<Social, 'uncertain' | 'settle' | 'close'>
 
 export interface Identity {
   name: string
@@ -63,7 +80,9 @@ export function openLibrary(home: string, env: NodeJS.ProcessEnv, cwd = resolve(
     // The owner's Agent interface, passed through unchanged.
     bodies: { list: bodies.list, inspect: bodies.inspect, transfer: bodies.transfer },
     open: (identity: Identity, config?: Provider) =>
-      connectBeing(db, identity, env, bodies, resources, config),
+      connectBeing(db, identity, env, bodies, resources, config, (verify) =>
+        personalBodies(home, env, cwd, Date.now, { verify }),
+      ),
     close: () => {
       for (const release of resources) void release()
       resources.clear()
@@ -89,7 +108,8 @@ function connectBeing(
   env: NodeJS.ProcessEnv,
   bodies: BodyTransfers,
   resources: Set<() => Promise<void>>,
-  config?: Provider,
+  config: Provider | undefined,
+  lend: (verify: VerifyOwner) => BodyTransfers,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const reviewer =
@@ -149,6 +169,65 @@ function connectBeing(
     return true
   }
   const actor = config && openAICompatible({ ...config, allowTextStop: true })
+  // The owner and the contacts share one Being, so their turns run one after another.
+  let lane: Promise<unknown> = Promise.resolve()
+  let own = false
+  let guest = false
+  function alone<T>(work: () => Promise<T>): Promise<T> {
+    const result = lane.then(work)
+    lane = result.catch(() => {})
+    return result
+  }
+  const busy = () => own || (!guest && person.balance().pending !== null)
+  let social: Social | undefined
+  let disconnect: (() => Promise<void>) | undefined
+  async function connect({ owner, ...options }: ConnectOptions): Promise<Connection> {
+    if (!actor) throw Error('MISSING_PROVIDER')
+    if (disconnect) throw Error('CONNECTED')
+    // The speaker is not the owner here, so Bodies come from a stricter set of grants.
+    const bodies = lend(
+      async (challenge, signature) =>
+        (await options.verify?.(owner!, challenge, signature)) === true,
+    )
+    const bodyLink = person.link(bodies)
+    let opened: Social | undefined
+    async function close() {
+      social = undefined
+      await opened?.close()
+      await bodyLink.release()
+      disconnect = undefined
+    }
+    disconnect = close
+    try {
+      opened = await openSocial({
+        ...options,
+        guardian: owner,
+        tasks: durableTasks(db, space, Date.now),
+        now: Date.now,
+        respond: (turn, access, signal) =>
+          alone(async () => {
+            guest = true
+            try {
+              const result = await person.send({ ...turn, domain }, actor, signal, access)
+              if (result.status === 'unsettled') person.hold(result.event)
+              return result
+            } finally {
+              guest = false
+            }
+          }),
+        body(_, session) {
+          const grant = bodyLink.grant(session)
+          return grant && { grant, owner: () => owner }
+        },
+      })
+    } catch (error) {
+      await close()
+      throw error
+    }
+    social = opened
+    const { uncertain, settle } = opened
+    return { uncertain, settle, close }
+  }
   async function send(
     session: string,
     user: string,
@@ -156,7 +235,20 @@ function connectBeing(
     signal: AbortSignal,
   ): Promise<Reply> {
     if (!config) throw Error('MISSING_PROVIDER')
-    if (person.balance().pending) return { type: 'error', code: 'BUSY' }
+    if (busy()) return { type: 'error', code: 'BUSY' }
+    own = true
+    try {
+      return await alone(() => run(session, user, emit, signal))
+    } finally {
+      own = false
+    }
+  }
+  async function run(
+    session: string,
+    user: string,
+    emit: (event: Event) => void,
+    signal: AbortSignal,
+  ): Promise<Reply> {
     current = session
     resources.add(person.release)
     const provider = actor!
@@ -220,6 +312,7 @@ function connectBeing(
     let access: BodyAccess | undefined
     try {
       access = person.access(session, review)
+      if (social) access = { review, ...access, tools: [social.tools] }
     } catch {
       return { type: 'error', code: 'BODY_UNAVAILABLE' }
     }
@@ -247,17 +340,19 @@ function connectBeing(
   }
   return {
     get tools() {
-      return person.tools()
+      return [...person.tools(), ...(social?.tools.tools.map(({ name }) => name) ?? [])]
     },
     approve,
+    connect,
     send,
     inspect,
     drain: async () => {
+      await disconnect?.()
       const released = person.release()
       resources.delete(person.release)
       await Promise.all([released, person.drain()])
     },
-    busy: () => person.balance().pending !== null,
+    busy,
     viewing: (session: string) => current === session,
   }
 }

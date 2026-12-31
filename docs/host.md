@@ -12,7 +12,7 @@ The runtime depends on the public [Friday Agent SDK](https://github.com/yamiyang
 
 An individual opened with `openBeing` has no Body by default. For an owner turn a trusted host can call `person.send(turn, provider, signal, { grant, review })`. Issue the grant with `createBodyAuthority` exported by `friday-being` so it belongs to the same SDK instance. Bind it to the tenant, `person.principal` and `turn.session`. The principal derives from the tenant, owner and individual ID. The adapter supplies the workspace. Keep all authorization objects out of serialized turns.
 
-Private grants are automatic for the owner. Shared grants review sensitive operations. Borrowed grants require an expiry and review each action by default. A review callback receives the proposed action and must resolve to true to permit it. Memory proposals still follow their own validation and learning policy. The host revokes the grant and closes the adapter when done.
+Private grants are automatic for the owner. Shared grants review sensitive operations. Omit `grant` for a turn without a Body. `tools` adds trusted tool providers, and `history` replaces the short window kept in memory. Borrowed grants require an expiry and review each action by default. A review callback receives the proposed action and must resolve to true to permit it. Memory proposals still follow their own validation and learning policy. The host revokes the grant and closes the adapter when done.
 
 The recent conversation window changes with the grant ID. Revocation stops future access and cannot erase delivered replies or saved memories. Team turns reject Body grants. Maintenance, scheduled rest, the Critic and shared relays receive no local grant.
 
@@ -21,6 +21,8 @@ The recent conversation window changes with the grant ID. Revocation stops futur
 Import `openLibrary` from `friday-being/client`. The trusted launcher calls `openLibrary(home, env)` once. The default workspace is the directory where the service starts. The optional third argument is a host-selected root. Never derive this value from an HTTP request. The client and CLI share the [personal host](../packages/being/src/personal.ts) for identity, allowance, learning, Critic and workspace policy.
 
 Call `library.open(identity, provider)` for a connection. Read `connection.tools` to display its capabilities. Forward each turn through `connection.send(session, message, emit, signal)`. A pending `approval` event uses the matching tool ID. Relay the authenticated owner’s choice to `connection.approve(session, id, allow)`. A stale or mismatched decision returns false. Aborting the turn cancels a pending review. On shutdown abort live streams, wait for them to finish, await `connection.drain()` and then call `library.close()`.
+
+Call `connection.connect(options)` to let the Being talk with [contacts](contacts.md).
 
 Opening an identity for inspection never grants file access. A new conversation replaces the previous grant. Use `FRIDAY_LOCAL_EXEC=0` to disable commands or `FRIDAY_BEING_BODY=none` to omit the workspace.
 

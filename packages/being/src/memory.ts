@@ -5,7 +5,8 @@ import { rank, type Edge } from './graph.js'
 
 export interface View {
   session: string
-  audience: 'owner' | 'team'
+  /** A peer is any other person or agent. It sees no private or team memory. */
+  audience: 'owner' | 'team' | 'peer'
 }
 type Store = ReturnType<typeof initialize>
 export function memory(store: Store, notes: readonly Note[] = [], dreams: () => Edge[] = () => []) {

@@ -9,6 +9,7 @@ import {
   type ModelProvider,
   type Plugin,
   type State,
+  type ToolProvider,
 } from 'fridai-sdk'
 import {
   atomic,
@@ -45,11 +46,20 @@ export interface Options {
 }
 // Kept outside Turn so serialized chat input can never confer host authority.
 export interface BodyAccess {
-  grant: BodyGrant | BodyGrantSet
+  grant?: BodyGrant | BodyGrantSet
   review?: (action: Action) => Promise<boolean>
+  tools?: readonly ToolProvider[]
+  /** Earlier turns of the same conversation. Replaces the short window kept in memory. */
+  history?: readonly { user: string; assistant: string }[]
+}
+export interface Contact {
+  name: string
+  kind: 'human' | 'agent'
 }
 export interface Turn extends View {
   domain?: string
+  /** Who is speaking. The host sets this after authentication. */
+  contact?: Contact
   user: string
   event: string
 }
@@ -130,16 +140,18 @@ export function openBeing(
       })
   }
   async function act(
-    { session, audience, user, event, domain = 'general' }: Turn,
+    { session, audience, user, event, contact, domain = 'general' }: Turn,
     provider: ModelProvider,
     activity: Activity,
     signal?: AbortSignal,
     access?: BodyAccess,
   ): Promise<Outcome> {
     if (signal?.aborted) return { status: 'cancelled', usage: 0 } as const
-    if (audience !== 'owner' && audience !== 'team') throw Error('INVALID_VIEW')
+    if (!['owner', 'team', 'peer'].includes(audience)) throw Error('INVALID_VIEW')
+    const peer = audience === 'peer'
     const grant = access?.grant ?? null
-    if (grant && (audience !== 'owner' || !grant.active())) throw Error('BODY_SCOPE')
+    // The host chose this Body for this turn. A shared team view has no single speaker.
+    if (grant && (audience === 'team' || !grant.active())) throw Error('BODY_SCOPE')
     text(user, 4096)
     text(session)
     const view = { session, audience }
@@ -153,7 +165,9 @@ export function openBeing(
         profile.policy,
         audience === 'owner' ? profile.revision : 0,
       )
-    const previous = activity === 'interactive' && recent.view === windowKey() ? recent.pairs : []
+    const previous =
+      access?.history ??
+      (activity === 'interactive' && recent.view === windowKey() ? recent.pairs : [])
     let outstanding = false
     let usage = 0
     function stale() {
@@ -170,7 +184,8 @@ export function openBeing(
     // Keep the association graph stable even if another turn finishes dreaming.
     const links = dream.edges()
     const recall = memory(store, teamNotes, () => links)
-    const grants = ['memory.read']
+    const grants = peer ? [] : ['memory.read']
+    for (const { tools } of access?.tools ?? []) grants.push(...tools.map((tool) => tool.name))
     if (learn) grants.push('memory.remember')
     if (internal) grants.push('introspect')
     let observed = 0
@@ -185,8 +200,15 @@ export function openBeing(
               name: 'memory',
               version: '2',
               provide() {
+                const speaker = contact
+                  ? [{ id: 'contact', content: JSON.stringify(contact), required: true }]
+                  : []
+                if (peer) return speaker
                 visible = recall.directory(view, user, internal?.strategy)
-                return [{ id: 'directory', content: JSON.stringify(visible), required: true }]
+                return [
+                  ...speaker,
+                  { id: 'directory', content: JSON.stringify(visible), required: true },
+                ]
               },
             },
           ],
@@ -282,6 +304,7 @@ export function openBeing(
       provider,
       previous,
       plugins: [plugin],
+      toolProviders: access?.tools,
       grants,
       bodyAccess: grant,
       scope: {

@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { bodyTransfers, type BodyTransfers, type ModelProvider } from 'fridai-sdk'
+import {
+  bodyTransfers,
+  type BodyTransfers,
+  type ConsentOptions,
+  type ModelProvider,
+} from 'fridai-sdk'
 import { openBeing, type BodyAccess, type Identity } from './index.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
 
@@ -9,12 +14,14 @@ export function personalBodies(
   env: NodeJS.ProcessEnv,
   root: string,
   now: () => number,
+  consent?: ConsentOptions,
 ) {
   return bodyTransfers({
     home,
     root,
     env,
     now,
+    consent,
     exec: (env.FRIDAY_LOCAL_EXEC ?? '1') === '1',
     enabled: env.FRIDAY_BEING_BODY !== 'none',
   })
@@ -52,6 +59,7 @@ export function openPersonal(
     // Undefined when the host opted out, empty when the owner lent nothing.
     lent: () => (env.FRIDAY_BEING_BODY === 'none' ? undefined : body?.active()),
     release: async () => body?.release(),
+    link: (source: BodyTransfers) => source.connect(identity.name, recipient),
     access(session: string, review: BodyAccess['review']): BodyAccess | undefined {
       const grant = body?.grant(session)
       return grant && { grant, review }

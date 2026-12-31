@@ -1,0 +1,269 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createClient } from 'fridai-sdk/a2a'
+import {
+  openLibrary,
+  type Channel,
+  type ChannelPort,
+  type ConnectOptions,
+  type Person,
+} from '../../packages/being/src/client.js'
+
+const identity = { name: 'River', gender: '', persona: '' }
+const model = { baseURL: 'https://model.example/v1', apiKey: 'k', model: 'm' }
+const never = new AbortController().signal
+const clean: (() => unknown)[] = []
+afterEach(async () => {
+  while (clean.length) await clean.pop()!()
+})
+const boss: Person = { id: 'boss', name: 'Boss', kind: 'human', channel: 'wire', owner: true }
+const bob: Person = { id: 'bob', name: 'Bob', kind: 'agent', channel: 'wire' }
+
+type Call = { name: string; args: object }
+const text = (content: string) =>
+  Response.json({
+    choices: [{ finish_reason: 'stop', message: { content } }],
+    usage: { completion_tokens: 1, prompt_tokens: 4 },
+  })
+const tool = ({ name, args }: Call) =>
+  Response.json({
+    choices: [
+      {
+        finish_reason: 'tool_calls',
+        message: {
+          tool_calls: [
+            { id: '1', type: 'function', function: { name, arguments: JSON.stringify(args) } },
+          ],
+        },
+      },
+    ],
+    usage: { completion_tokens: 1, prompt_tokens: 4 },
+  })
+const read = () => tool({ name: 'fs_read', args: { path: 'plan.txt' } })
+const write = () => tool({ name: 'fs_write', args: { path: 'out.txt', content: 'x' } })
+
+function setup(env: NodeJS.ProcessEnv = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'being-connect-'))
+  clean.push(() => rmSync(root, { recursive: true, force: true }))
+  const cwd = join(root, 'project')
+  mkdirSync(cwd)
+  writeFileSync(join(cwd, 'plan.txt'), 'the plan')
+  const library = openLibrary(root, env, cwd)
+  const transport = vi.fn<typeof fetch>()
+  const being = library.open(identity, { ...model, transport, stream: false })
+  clean.push(async () => {
+    await being.drain()
+    library.close()
+  })
+  let port!: ChannelPort
+  const authorize = vi.fn(async (_: string, { challenge }: { challenge: string }) => {
+    return 'boss:' + challenge
+  })
+  const stop = vi.fn()
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start(own) {
+      port = own
+      return stop
+    },
+    async *call(_, body) {
+      const { id } = JSON.parse(body)
+      const task = {
+        id: 't',
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: 'a', parts: [{ text: 'hello from bob' }] }],
+      }
+      yield JSON.stringify({ jsonrpc: '2.0', id, result: { task } })
+    },
+    authorize,
+  }
+  const options: ConnectOptions = {
+    self: 'river',
+    owner: 'boss',
+    contacts: () => [boss, bob],
+    channels: [channel],
+    sign: (challenge) => 'river:' + challenge,
+    verify: (id, challenge, signature) => signature === id + ':' + challenge,
+  }
+  async function hear(from: string, content: string) {
+    const client = createClient(async function* (body) {
+      const reply = await port.receive(from, body, '1.0')
+      yield reply as string
+    })
+    const parts = [{ text: content }]
+    const { task } = await client.send({
+      message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts },
+    })
+    const [artifact] = task!.artifacts ?? []
+    return { state: task!.status.state, text: artifact && (artifact.parts[0] as any).text }
+  }
+  return { library, being, transport, options, authorize, stop, hear, cwd, port: () => port }
+}
+const seen = (transport: ReturnType<typeof setup>['transport'], index: number) =>
+  String(transport.mock.calls[index]![1]!.body)
+
+test('a contact talks to the same native Being under its own name', async () => {
+  const { being, transport, options, hear } = setup()
+  await being.connect(options)
+  transport.mockResolvedValueOnce(text('hi Bob'))
+  expect(await hear('bob', 'hello')).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'hi Bob' })
+  expect(seen(transport, 0)).toContain('Bob')
+  expect(seen(transport, 0)).not.toMatch(/contact_send|memory_read/)
+  expect(being.busy()).toBe(false)
+})
+
+test('a shared Body asks its owner even for a plain read by a contact', async () => {
+  const { being, transport, options, hear, authorize, cwd } = setup()
+  await being.connect(options)
+  transport.mockResolvedValueOnce(read()).mockResolvedValueOnce(text('done'))
+  expect((await hear('bob', 'read the plan')).text).toBe('done')
+  expect(authorize).toHaveBeenCalledOnce()
+  expect(authorize.mock.calls[0]![0]).toBe('boss')
+  expect(JSON.parse(authorize.mock.calls[0]![1].challenge).action.args.path).toBe('plan.txt')
+  expect(seen(transport, 1)).toContain('the plan')
+
+  authorize.mockResolvedValueOnce('bob:forged')
+  transport.mockResolvedValueOnce(write())
+  expect((await hear('bob', 'write it')).state).toBe('TASK_STATE_FAILED')
+  expect(existsSync(join(cwd, 'out.txt'))).toBe(false)
+})
+
+test("the Being's own Body needs no consent from anyone", async () => {
+  const { library, being, transport, options, hear, authorize, cwd } = setup()
+  library.bodies.transfer('River', 'private')
+  await being.connect(options)
+  transport.mockResolvedValueOnce(write()).mockResolvedValueOnce(text('saved'))
+  expect((await hear('bob', 'write')).text).toBe('saved')
+  expect(existsSync(join(cwd, 'out.txt'))).toBe(true)
+  expect(authorize).not.toHaveBeenCalled()
+})
+
+test('without an owner or a Body a contact can only talk', async () => {
+  const lonely = setup()
+  await lonely.being.connect({ ...lonely.options, owner: undefined })
+  lonely.transport.mockResolvedValueOnce(read())
+  expect((await lonely.hear('bob', 'read')).state).toBe('TASK_STATE_FAILED')
+  expect(lonely.authorize).not.toHaveBeenCalled()
+
+  const bare = setup({ FRIDAY_BEING_BODY: 'none' })
+  await bare.being.connect(bare.options)
+  bare.transport.mockResolvedValueOnce(text('ok'))
+  expect((await bare.hear('bob', 'hi')).text).toBe('ok')
+  expect(seen(bare.transport, 0)).not.toContain('fs_read')
+})
+
+test('the owner reaches contacts from the desktop after an approval', async () => {
+  const { being, transport, options } = setup({ FRIDAY_BEING_BODY: 'none' })
+  expect(being.tools).not.toContain('contact.send')
+  await being.connect(options)
+  expect(being.tools).toEqual(expect.arrayContaining(['contact.list', 'contact.send']))
+  transport
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi' } }))
+    .mockResolvedValueOnce(text('Bob says hello'))
+  const reply = await being.send(
+    's',
+    'greet bob',
+    (event) => {
+      if (event.type === 'approval') being.approve('s', event.id, true)
+    },
+    never,
+  )
+  expect(reply).toMatchObject({ type: 'done', output: 'Bob says hello' })
+  expect(seen(transport, 1)).toContain('hello from bob')
+})
+
+test('the owner and a contact take turns instead of failing', async () => {
+  const { being, transport, options, hear } = setup()
+  await being.connect(options)
+  let answer!: (response: Response) => void
+  transport
+    .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    .mockResolvedValueOnce(text('second'))
+  const guest = hear('bob', 'one')
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce())
+  // A contact never makes the desktop report a busy Being.
+  expect(being.busy()).toBe(false)
+  const own = being.send('s', 'two', () => {}, never)
+  expect(being.busy()).toBe(true)
+  expect(await being.send('s2', 'three', () => {}, never)).toEqual({ type: 'error', code: 'BUSY' })
+  expect(transport).toHaveBeenCalledOnce()
+  answer(text('first'))
+  expect((await guest).text).toBe('first')
+  expect(await own).toMatchObject({ output: 'second' })
+  expect(being.busy()).toBe(false)
+})
+
+test('an interrupted model call for a contact is held like any other', async () => {
+  const { being, transport, options, hear } = setup()
+  await being.connect(options)
+  transport.mockResolvedValueOnce(new Response('private', { status: 503 }))
+  expect(await hear('bob', 'hi')).toEqual({ state: 'TASK_STATE_FAILED', text: undefined })
+  expect(being.busy()).toBe(false)
+  expect(being.inspect('x').balance.pending).toBeNull()
+})
+
+test('a connection needs a provider, exists once and ends with the Being', async () => {
+  const { library, being, transport, options, hear, stop, port } = setup()
+  await expect(library.open(identity).connect(options)).rejects.toThrow('MISSING_PROVIDER')
+  const social = await being.connect(options)
+  await expect(being.connect(options)).rejects.toThrow('CONNECTED')
+  expect(social.uncertain()).toEqual([])
+  await social.close()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(being.tools).not.toContain('contact.send')
+  await being.connect(options)
+  transport.mockResolvedValueOnce(text('back'))
+  expect((await hear('bob', 'hi')).text).toBe('back')
+  await being.drain()
+  await expect(port().receive('bob', '{}', '1.0')).rejects.toThrow('CLOSED')
+})
+
+test('a channel that cannot start leaves the Being unconnected', async () => {
+  const { being, options } = setup()
+  const [channel] = options.channels
+  const broken: Channel = {
+    ...channel!,
+    start: () => {
+      throw Error('OFFLINE')
+    },
+  }
+  await expect(being.connect({ ...options, channels: [broken] })).rejects.toThrow('OFFLINE')
+  await being.connect(options)
+})
+
+test('another borrower gets a signature from the Being only after its owner agreed', async () => {
+  const { being, options, authorize, port } = setup()
+  await being.connect(options)
+  const challenge = JSON.stringify({
+    type: 'friday-body-consent@1',
+    id: 'i',
+    bodyId: 'b',
+    grantId: 'g',
+    tenant: 't',
+    workspace: 'w',
+    principal: 'p',
+    session: 's',
+    action: { name: 'fs.write', args: { path: 'a' } },
+    expiresAt: 9e15,
+  })
+  const ask = () => port().authorize('bob', { challenge, path: ['bob'] })
+  expect(await ask()).toBe('river:' + challenge)
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(
+    'boss',
+    { challenge, path: ['bob', 'river'] },
+    expect.any(AbortSignal),
+  )
+  authorize.mockResolvedValueOnce('bob:' + challenge)
+  expect(await ask()).toBeUndefined()
+})
+
+test('a refused turn does not block the turns after it', async () => {
+  const { being, transport } = setup()
+  await expect(being.send('s', 'x'.repeat(4097), () => {}, never)).rejects.toThrow('INVALID_INPUT')
+  expect(being.busy()).toBe(false)
+  transport.mockResolvedValueOnce(text('fine'))
+  expect(await being.send('s', 'hi', () => {}, never)).toMatchObject({ output: 'fine' })
+})

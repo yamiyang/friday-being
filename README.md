@@ -5,7 +5,7 @@
   <p><a href="https://github.com/yamiyang/friday-being/actions/workflows/core.yml"><img src="https://github.com/yamiyang/friday-being/actions/workflows/core.yml/badge.svg?branch=main" alt="Build and tests on main"></a></p>
 </div>
 
-[Quick start](#quick-start) · [CLI guide](docs/cli.md) · [Memory](docs/memory.md) · [Psyche](docs/psyche.md) · [Lifecycle](docs/lifecycle.md)
+[Quick start](#quick-start) · [CLI guide](docs/cli.md) · [Memory](docs/memory.md) · [Psyche](docs/psyche.md) · [Lifecycle](docs/lifecycle.md) · [Contacts](docs/contacts.md)
 
 Two agents can start with the same model and the same instructions. Give them different experiences. What should they do differently tomorrow?
 

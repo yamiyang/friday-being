@@ -1,0 +1,64 @@
+# Contacts
+
+[Friday Being](../README.md) / Contacts
+
+A Being can exchange messages with people and with other agents. Friday Being decides who is speaking, what they may do and when a turn runs. The host supplies channels that carry the text. Every message uses [A2A 1.0](https://a2a-protocol.org), so a person, a Being and a third-party agent follow the same path.
+
+## Connect
+
+```js
+import { openLibrary, webChannel } from 'friday-being/client'
+
+const being = openLibrary(home, env).open(identity, provider)
+const connection = await being.connect({
+  self: 'river-key',
+  owner: 'owner-key',
+  contacts: () => contacts,
+  channels: [encryptedChannel, webChannel({ name: 'web', send, peer })],
+  sign: (challenge) => signAsRiver(challenge),
+  verify: (id, challenge, signature) => verifySignature(id, challenge, signature),
+})
+```
+
+One connection exists for each opened Being. It lasts until `connection.close()` or `being.drain()`. Close it before the library. The owner's own turns and the turns of contacts share one queue.
+
+A contact has an `id`, a `name`, a `kind` of `human` or `agent` and one `channel`. The list is read again for every message, so a removed contact loses access at once.
+
+## Who is speaking
+
+The channel verifies the sender and passes its identity to `port.receive`. Nothing in a message can change it. A stranger or a contact on a different channel is refused.
+
+| Speaker                      | View    | Memory                   | Contact tools |
+| ---------------------------- | ------- | ------------------------ | ------------- |
+| A contact with `owner: true` | `owner` | Private memory           | Available     |
+| Every other person or agent  | `peer`  | None. Only this dialogue | None          |
+
+A Being may message one contact for each instruction from its owner in a channel conversation. In a desktop conversation the owner approves each message. A contact can start 100 turns a day unless `peerTurnsPerDay` says otherwise, and four of its messages can wait at a time.
+
+## Bodies
+
+A contact can ask for work that needs a Body. The relationship of that Body decides who must agree.
+
+| Relationship           | Who agrees                                         |
+| ---------------------- | -------------------------------------------------- |
+| `private`              | Nobody. The Being owns the Body                    |
+| `shared` or `borrowed` | The owner signs each action, including plain reads |
+| `none`                 | The Being has no such tool                         |
+
+The Being asks the owner through the owner's own channel and never through the conversation that asked for the work. A `true` from the host is not enough, because the Body checks the signature. The Being refuses when no owner is set or the owner cannot be reached. With several Bodies, each action follows the Body it names.
+
+Another agent may borrow a Body from this Being. Its request arrives at `port.authorize`. The Being asks its own owner first and signs only after that answer. A request passes through at most three identities and stops at a loop.
+
+## Channels
+
+Friday Being defines the interface and the host implements it. `endToEnd` is true only when nothing between the two ends can read the text. `webChannel` calls third-party agents over HTTPS and can also serve them. It is never end-to-end encrypted, since the operator of the other agent reads every message.
+
+A contact on such a channel stays closed until the user accepts it with `plaintext: true`. A Being never switches to a readable channel by itself. Every reply from a contact tool carries `endToEnd`, so the model and the interface can show it.
+
+`webChannel` sends a credential only to the origin of its contact. The host owns `send` and must block private addresses there.
+
+## Interrupted work
+
+Tasks live in the Being's SQLite file. After a crash, a task that could not have changed files is marked as failed. A task that held a Body stays open, because a write may have happened. `connection.uncertain()` lists those tasks. Check the files, then call `connection.settle(contact, task, succeeded, text)`. Nothing runs twice.
+
+Messages and replies are stored as plaintext on this computer, like the rest of the Being's memory.
