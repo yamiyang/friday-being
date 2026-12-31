@@ -712,3 +712,46 @@ test('a silent model and an endless one both end with an explanation and no help
   expect(cancel).toHaveBeenCalledOnce()
   expect(q.busy()).toBe(false)
 })
+
+test('long output, a bad path and a killed command are results the model can work with', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  transport
+    .mockResolvedValueOnce(
+      toolCall('sandbox_exec', { command: 'head -c 60000 /dev/zero | tr "\\0" x' }),
+    )
+    .mockResolvedValueOnce(toolCall('fs_write', { path: '/etc/absolute', content: 'a' }))
+    .mockResolvedValueOnce(toolCall('sandbox_exec', { command: 'kill -9 $$' }))
+    .mockResolvedValueOnce(answer('done'))
+  const emit = vi.fn((event: { type: string; id?: string }) => {
+    if (event.type === 'approval') p.approve('one', event.id!, true)
+  })
+  expect(await p.send('one', 'try', emit, signal)).toMatchObject({ type: 'done', output: 'done' })
+  const results = emit.mock.calls
+    .map(([event]) => event as { type: string; result: string })
+    .filter(({ type }) => type === 'result')
+  expect(results[0]!.result).toMatch(/bytes omitted\. Full output: /)
+  expect(results[1]).toMatchObject({
+    failed: true,
+    result: expect.stringMatching(/relative paths/),
+  })
+  expect(results[2]!.result).toMatch(/exit=137$/)
+})
+
+test('after a failed turn the next message knows what was asked and done', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  transport
+    .mockResolvedValueOnce(toolCall('fs_write', { path: 'plan.txt', content: 'step one' }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(answer('continued'))
+  expect(await p.send('one', '搭建网站', vi.fn(), signal)).toMatchObject({ type: 'error' })
+  expect(await p.send('one', '继续', vi.fn(), signal)).toMatchObject({ type: 'done' })
+  const { messages } = JSON.parse(String(transport.mock.calls.at(-1)![1]!.body))
+  const history = JSON.stringify(messages)
+  expect(history).toContain('搭建网站')
+  expect(history).toContain(
+    'This turn stopped before an answer. Reason: The model service is unavailable',
+  )
+  expect(history).toContain('plan.txt')
+})

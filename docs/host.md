@@ -46,6 +46,7 @@ A failed `send` returns `{ type: 'error', code, text, retry }`. Show `text` unch
 Each session and audience has its own stored conversation. Friday Agent [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests to the same turn and decides when the record must go.
 
 - **Storage** — Messages, tool results and summaries are kept as plaintext in the personal SQLite store with mode 0600, beside the memories. Nothing is removed by condensing.
+- **Stopped turns** — A turn that fails, is declined or is cancelled stays in the conversation with its request, its tool calls and the reason it stopped, so the owner can simply write “continue”.
 - **Retraction** — Forgetting a source, correcting a memory or changing team access erases every stored conversation of that individual in the same transaction. A summary could otherwise repeat the withdrawn text. A turn still in progress is invalidated. Learning a new fact keeps all conversations.
 - **Ending one** — Call `person.endSession(session)` or `connection.endSession(session)` when the owner deletes a conversation. Learned memories stay. The terminal cannot resume a conversation, so it ends its own on exit.
 - **Size** — `context` sets the space in UTF-16 units. `openBeing` defaults to 24,576. The personal host uses 96,000. Set `FRIDAY_BEING_CONTEXT` lower for a model with a small window.
