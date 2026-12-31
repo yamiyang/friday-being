@@ -1,5 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { createFriday, type ModelProvider, type Plugin, type State } from 'fridai-sdk'
+import {
+  createFriday,
+  type BodyGrant,
+  type Action,
+  type ModelProvider,
+  type Plugin,
+  type State,
+} from 'fridai-sdk'
 import {
   initialize,
   digest,
@@ -29,6 +36,11 @@ export interface Options {
   learnFromOwner?: boolean
   timeZone?: string
   critic?: CriticOptions
+}
+// Kept outside Turn so serialized chat input can never confer host authority.
+export interface BodyAccess {
+  grant: BodyGrant
+  review?: (action: Action) => Promise<boolean>
 }
 export interface Turn extends View {
   domain?: string
@@ -62,6 +74,8 @@ export function openBeing(
   if (!Number.isSafeInteger(reserve * steps) || !Number.isSafeInteger(reserve) || reserve < 1)
     throw Error('INVALID_BUDGET')
   const store = initialize(db, scope, identity)
+  const individual = digest(store.key)
+  const tenant = scope.tenant
   const lock = { database: db.location() ?? db, key: store.key }
   const dream = dreaming(db, store.key)
   const graph = memory(store, teamNotes, dream.edges)
@@ -83,16 +97,25 @@ export function openBeing(
     provider: ModelProvider,
     activity: Activity,
     signal?: AbortSignal,
+    access?: BodyAccess,
   ): Promise<Outcome> {
     if (signal?.aborted) return { status: 'cancelled', usage: 0 } as const
     if (audience !== 'owner' && audience !== 'team') throw Error('INVALID_VIEW')
+    const grant = access?.grant ?? null
+    if (grant && (audience !== 'owner' || !grant.active())) throw Error('BODY_SCOPE')
     text(user, 4096)
     text(session)
     const view = { session, audience }
     const profile = store.profile()
     if (audience === 'team' && !profile.team) throw Error('TEAM_DENIED')
     const windowKey = () =>
-      digest(session, audience, profile.policy, audience === 'owner' ? profile.revision : 0)
+      digest(
+        session,
+        audience,
+        grant?.id,
+        profile.policy,
+        audience === 'owner' ? profile.revision : 0,
+      )
     const previous = activity === 'interactive' && recent.view === windowKey() ? recent.pairs : []
     let outstanding = false
     let usage = 0
@@ -103,7 +126,6 @@ export function openBeing(
         (audience === 'owner' && profile.revision !== current.revision)
       )
     }
-    const individual = digest(store.key)
     const learn = learnFromOwner === true && audience === 'owner' && activity === 'interactive'
     const started = now()
     const internal =
@@ -216,7 +238,14 @@ export function openBeing(
       previous,
       plugins: [plugin],
       grants,
-      scope: { tenant: 'local', workspace: individual, principal: individual, session, run: event },
+      bodyAccess: grant,
+      scope: {
+        tenant,
+        workspace: grant?.workspace ?? individual,
+        principal: individual,
+        session,
+        run: event,
+      },
       prompt: {
         identity: {
           name: profile.name,
@@ -245,14 +274,23 @@ export function openBeing(
       let state = await run.run(user)
       while (state.approval) {
         const action = state.approval
-        let allow = learn && action.name === 'memory.remember' && !stale()
+        let allow = false
         try {
-          text(action.args.label!)
-          text(action.args.detail!, 4096)
+          if (action.name === 'memory.remember') {
+            text(action.args.label!)
+            text(action.args.detail!, 4096)
+            allow = learn
+          } else {
+            allow = (await access?.review?.(structuredClone(action))) === true
+          }
         } catch {
-          allow = false
+          // A failed review grants nothing.
         }
-        const review = allow ? run.approve : run.deny
+        if (signal?.aborted) {
+          state = run.replay()
+          break
+        }
+        const review = allow && !stale() ? run.approve : run.deny
         state = await review('tool-' + state.step, action)
       }
       const finished = now()
@@ -290,6 +328,7 @@ export function openBeing(
       if (item.database === lock.database && item.key === lock.key) throw Error('RUN_ACTIVE')
   }
   return {
+    principal: individual,
     life: life.life,
     start: (options: TickOptions, notify: (notice: 'check-in') => void) =>
       life.run(consolidate, options, notify),
@@ -320,8 +359,8 @@ export function openBeing(
       requireIdle()
       account.settle(event, used)
     },
-    send: (turn: Turn, provider: ModelProvider, signal?: AbortSignal) =>
-      act(turn, provider, 'interactive', signal),
+    send: (turn: Turn, provider: ModelProvider, signal?: AbortSignal, access?: BodyAccess) =>
+      act(turn, provider, 'interactive', signal, access),
     maintain: (event: string, provider: ModelProvider) =>
       act(
         {
@@ -337,9 +376,19 @@ export function openBeing(
 }
 
 export {
+  snapshot as inspectBeing,
   createBeingSession,
   extractMemory,
   type HostedObservation,
   type BeingJournal,
 } from './hosted.js'
-export type { FridayOptions, Body, BodyRequest, BodyStatus } from 'fridai-sdk'
+export {
+  createBodyAuthority,
+  type BodyGrant,
+  type FridayOptions,
+  type Body,
+  type BodyRequest,
+  type BodyStatus,
+} from 'fridai-sdk'
+
+export { dreamLinks } from './dream.js'

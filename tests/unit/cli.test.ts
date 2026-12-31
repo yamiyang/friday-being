@@ -1,10 +1,10 @@
 import { DatabaseSync } from 'node:sqlite'
 import { openBeing } from '../../packages/being/src/index.js'
 import { test, expect, vi, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { Readable, Writable } from 'node:stream'
+import { PassThrough, Readable, Writable } from 'node:stream'
 import { main } from '../../packages/being/src/cli.js'
 
 const homes: string[] = []
@@ -37,6 +37,7 @@ function session(keychain?: (service: string, account: string) => string, clock 
     const code = await main(args, {
       home,
       env: vars,
+      cwd: home,
       input: Readable.from([input]),
       output: stdout,
       now: clock,
@@ -553,4 +554,142 @@ test('the local runner reports an opted-in notice once and stops from the same i
     vi.useRealTimers()
   }
   expect(transport).toHaveBeenCalledTimes(6)
+})
+
+function writeFileCall(path: string) {
+  return Response.json({
+    choices: [
+      {
+        finish_reason: 'tool_calls',
+        message: {
+          tool_calls: [
+            {
+              id: 'write',
+              type: 'function',
+              function: { name: 'fs_write', arguments: JSON.stringify({ path, content: 'test' }) },
+            },
+          ],
+        },
+      },
+    ],
+    usage: { prompt_tokens: 8, completion_tokens: 4 },
+  })
+}
+test('the CLI shares its current directory for ordinary writes, alongside memory and introspection', async () => {
+  const { transport, home, run } = session()
+  transport.mockResolvedValueOnce(writeFileCall('hello.txt'))
+  const result = await run([], env, 'write\n/exit\n')
+  expect(result.code).toBe(0)
+  expect(result.output).toContain('LocalBody (shared')
+  const request = JSON.parse(String(transport.mock.calls[0]![1]!.body))
+  expect(request.tools.map((t: any) => t.function.name)).toEqual(
+    expect.arrayContaining([
+      'fs_read',
+      'fs_write',
+      'sandbox_exec',
+      'memory_remember',
+      'introspect',
+    ]),
+  )
+  expect(readFileSync(join(home, 'hello.txt'), 'utf8')).toBe('test')
+})
+test('bodyless and terminal opt-outs preserve native tools and prevent filesystem access', async () => {
+  const { run, transport } = session()
+  expect((await run(['run', '--no-body', 'hi'])).code).toBe(0)
+  expect((await run(['run', 'hi'], { ...env, FRIDAY_LOCAL_EXEC: '0' })).code).toBe(0)
+  const tools = transport.mock.calls.map(([, i]) =>
+    JSON.parse(String(i!.body)).tools.map((t: any) => t.function.name),
+  )
+  expect(tools[0]).not.toContain('fs_read')
+  expect(tools[0]).toContain('memory_read')
+  expect(tools[1]).toContain('fs_read')
+  expect(tools[1]).not.toContain('sandbox_exec')
+})
+test('sensitive writes are denied without a TTY unless explicitly trusted for this invocation', async () => {
+  const { run, transport, home } = session()
+  transport.mockResolvedValueOnce(writeFileCall('package.json'))
+  expect((await run(['run', 'save'])).code).toBe(1)
+  expect(() => statSync(join(home, 'package.json'))).toThrow()
+  transport.mockResolvedValueOnce(writeFileCall('package.json'))
+  expect((await run(['run', '--trust', 'save'])).code).toBe(0)
+  expect(readFileSync(join(home, 'package.json'), 'utf8')).toBe('test')
+})
+test.each(['yes', 'no', 'EOF'])('interactive shared review: %s', async (answer) => {
+  const { home, transport } = session()
+  transport.mockResolvedValueOnce(writeFileCall('package.json'))
+  const input = new PassThrough()
+  let output = ''
+  const stdout = new Writable({
+    write(data, _, done) {
+      output += data
+      if (String(data).includes('[y/N]'))
+        setImmediate(() => (answer === 'EOF' ? input.end() : input.write(answer + '\n')))
+      done()
+    },
+  })
+  const code = await main(['run', 'save'], {
+    home,
+    cwd: home,
+    interactive: true,
+    env,
+    input,
+    output: stdout,
+    now: () => 42,
+    uuid: () => 'task',
+    transport,
+  })
+  expect(output).toMatch(/Approve.*fs.write.*package.json/)
+  expect(code).toBe(answer === 'yes' ? 0 : 1)
+  if (answer === 'yes') expect(readFileSync(join(home, 'package.json'), 'utf8')).toBe('test')
+  else expect(() => statSync(join(home, 'package.json'))).toThrow()
+})
+test('body flags are limited to chat and run and cannot contradict each other', async () => {
+  const { run, transport } = session()
+  expect((await run(['--no-body'], env, '/exit\n')).output).toContain('No Body')
+  expect((await run(['chat', '--trust'], env, '/exit\n')).output).toContain('FULL TRUST')
+  for (const args of [
+    ['run', '--trust', '--no-body'],
+    ['--trust', '--no-body'],
+    ['tick', '--trust'],
+  ])
+    expect((await run(args)).code).toBe(2)
+  expect(transport).not.toHaveBeenCalled()
+})
+test('rejecting a sensitive change keeps chat open and renders control characters visibly', async () => {
+  const { home, transport } = session()
+  transport.mockResolvedValueOnce(writeFileCall('scripts/unsafe\u202e.txt'))
+  const input = new PassThrough()
+  let output = ''
+  let prompts = 0
+  const stdout = new Writable({
+    write(data, _, done) {
+      output += data
+      if (String(data).includes('You >'))
+        setImmediate(() => input.write(++prompts === 1 ? 'save\n' : '/exit\n'))
+      if (String(data).includes('[y/N]')) setImmediate(() => input.write('no\n'))
+      done()
+    },
+  })
+  const code = await main(['chat'], {
+    home,
+    cwd: home,
+    interactive: true,
+    env,
+    input,
+    output: stdout,
+    now: () => 42,
+    uuid: () => 'task',
+    transport,
+  })
+  expect(output).toContain('unsafe\\u202e.txt')
+  expect(output).toContain('Action denied')
+  expect(code).toBe(0)
+  expect(prompts).toBe(2)
+  expect(transport).toHaveBeenCalledOnce()
+})
+test('host bodyless setting applies to personal CLI sessions too', async () => {
+  const { run } = session()
+  expect((await run([], { ...env, FRIDAY_BEING_BODY: 'none' }, '/exit\n')).output).toContain(
+    'No Body',
+  )
 })

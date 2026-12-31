@@ -3,11 +3,18 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
-import { openAICompatible, type CompatibleOptions, type ModelProvider } from 'fridai-sdk'
-import { openBeing } from './index.js'
+import {
+  type Action,
+  openAICompatible,
+  type CompatibleOptions,
+  type ModelProvider,
+} from 'fridai-sdk'
+import { openPersonal } from './personal.js'
 
 interface Host {
   home: string
+  cwd: string
+  interactive?: boolean
   env: Record<string, string | undefined>
   input: Readable
   output: Writable
@@ -17,7 +24,7 @@ interface Host {
   transport?: CompatibleOptions['transport']
 }
 const help =
-  'friday-being [chat | run "message" | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
+  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
 // A shell-independent credential reference must be bound to the saved destination.
 function fromKeychain(home: string, lookup: Host['keychain'], baseURL: string, apiKeyEnv: string) {
   const file = join(home, '.friday', 'being', 'keychain.json')
@@ -84,6 +91,11 @@ function connect({ home, env, transport, keychain }: Host) {
 }
 
 export async function main(argv: string[], host: Host): Promise<number> {
+  const flags = new Set(['--no-body', '--trust'])
+  if (flags.has(argv[0]!)) argv = ['chat', ...argv]
+  const mode =
+    (argv[0] === 'chat' || argv[0] === 'run') && flags.has(argv[1]!) ? argv[1] : undefined
+  if (mode) argv = [argv[0]!, ...argv.slice(2)]
   const [command = 'chat', arg, value] = argv
   const print = (message: string) => host.output.write(message + '\n')
   if (command === '--help') {
@@ -91,7 +103,8 @@ export async function main(argv: string[], host: Host): Promise<number> {
     return 0
   }
   if (
-    argv.length !==
+    flags.has(arg!) ||
+    (argv.length !==
       (
         {
           chat: 1,
@@ -110,11 +123,12 @@ export async function main(argv: string[], host: Host): Promise<number> {
           reconcile: 3,
         } as Record<string, number>
       )[command] &&
-    argv.length !== 0
+      argv.length !== 0)
   ) {
     host.output.write(help)
     return 2
   }
+  let release: (() => void) | undefined
   let db: DatabaseSync | undefined
   let drain: (() => Promise<void>) | undefined
   let error = 'Cannot open the personal SQLite store.'
@@ -128,21 +142,17 @@ export async function main(argv: string[], host: Host): Promise<number> {
     // The foreground runner and the chat terminal can commit at the same time.
     db.exec('PRAGMA busy_timeout = 3000')
     let reviewer: ModelProvider
-    const dailyTokens = Number(host.env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192)
     error = 'Check FRIDAY_BEING_TIMEZONE and the personal store.'
-    const person = openBeing(db, {
-      timeZone: host.env.FRIDAY_BEING_TIMEZONE,
-      critic: {
-        dailyTokens,
-        provider: { generate: (input, opts) => reviewer.generate(input, opts) },
-      },
-      scope: { tenant: 'local', owner: 'self', id: name },
-      identity: { name, gender: '', persona: '' },
-      now: host.now,
-      allowance: { interactive: 65536 },
-      maxOutput: 2048,
-      learnFromOwner: true,
-    })
+    const person = openPersonal(
+      db,
+      { name, gender: '', persona: '' },
+      host.env,
+      host.cwd,
+      host.now,
+      { generate: (input, opts) => reviewer.generate(input, opts) },
+      mode,
+    )
+    release = person.release
     drain = person.drain
     const checkIns = host.env.FRIDAY_BEING_CHECKINS === '1'
     const watch = { available: checkIns, allowCheckIn: checkIns }
@@ -211,6 +221,8 @@ export async function main(argv: string[], host: Host): Promise<number> {
     error = 'Check ~/.friday/config.json or set FRIDAY_BASE_URL, FRIDAY_MODEL and FRIDAY_API_KEY.'
     const model = connect(host)
     reviewer = model.reviewer
+    error = 'Cannot share this directory. Start in a project or pass --no-body.'
+    const access = person.access(view.session, review)
     error = 'Unable to complete this request. Check the input and local status.'
     let last: { event: string; revision: number } | undefined
     function describe() {
@@ -244,7 +256,12 @@ export async function main(argv: string[], host: Host): Promise<number> {
     async function send(user: string) {
       last = undefined
       const event = host.uuid()
-      const result = await person.send({ ...view, event, domain, user }, model.provider)
+      const result = await person.send(
+        { ...view, event, domain, user },
+        model.provider,
+        undefined,
+        access,
+      )
       if (result.status === 'completed') {
         last = { event, revision: 0 }
         print(result.output.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''))
@@ -253,6 +270,10 @@ export async function main(argv: string[], host: Host): Promise<number> {
       if (result.status === 'deferred') {
         print('Insufficient output allowance. Use status or fund AMOUNT.')
         return 1
+      }
+      if (result.status === 'failed' && result.output === 'denied') {
+        print('Action denied. This turn has stopped.')
+        return command === 'chat' ? 0 : 1
       }
       if (result.status !== 'unsettled') {
         print('Request stopped (' + result.status + ').')
@@ -269,14 +290,35 @@ export async function main(argv: string[], host: Host): Promise<number> {
       print('Available output tokens: ' + person.balance().interactive + '. No automatic retry.')
       return command === 'chat' ? 0 : 1
     }
-    if (command === 'run') return await send(arg!)
     const reader = createInterface({
       input: host.input,
       output: host.output,
       historySize: 0,
       prompt: 'You > ',
     })
+    async function review(action: Action) {
+      if (!host.interactive) return false
+      const args = JSON.stringify(action.args).replace(
+        /[\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g,
+        (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+      )
+      return new Promise<boolean>((resolve) => {
+        const closed = () => resolve(false)
+        reader.once('close', closed)
+        reader.question('Approve LocalBody ' + action.name + ' ' + args + '? [y/N] ', (answer) => {
+          reader.off('close', closed)
+          resolve(/^(y|yes)$/i.test(answer.trim()))
+        })
+      })
+    }
     try {
+      if (command === 'run') return await send(arg!)
+      print(
+        person.shared
+          ? 'LocalBody (shared · current directory) · host commands are not sandboxed' +
+              (mode === '--trust' ? ' · FULL TRUST' : '')
+          : 'No Body',
+      )
       print('Friday Being · ' + JSON.stringify(name) + ' · private memory on')
       print('Available output tokens: ' + person.balance().interactive)
       print(
@@ -330,6 +372,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
     )
     return 2
   } finally {
+    release?.()
     await drain?.()
     db?.close()
   }

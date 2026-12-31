@@ -3,6 +3,8 @@ import { selfObservation, project, tired, type Psyche, type Strategy } from './p
 
 export type HostedObservation = {
   finished: number
+  cost?: number
+  rested?: boolean
   outcome: 'delivered' | 'interrupted' | 'stopped'
   strategy: Strategy
 }
@@ -25,7 +27,7 @@ function transient(): BeingJournal {
 
 // Hosts own transcript encryption, profile edits and per-turn spending limits.
 // Supply delivery observations only. Never turn a successful delivery into a quality rating.
-function snapshot(host: BeingJournal) {
+export function snapshot(host: Pick<BeingJournal, 'read' | 'now'>) {
   const rows = host
     .read()
     .slice(-128)
@@ -33,8 +35,8 @@ function snapshot(host: BeingJournal) {
       ...row,
       domain: 'chat',
       source: null,
-      cost: null,
-      rested: 0,
+      cost: row.cost ?? null,
+      rested: Number(row.rested === true),
       rating: 0,
       confidence: 0,
       rated: 0,

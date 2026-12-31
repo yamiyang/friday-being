@@ -59,6 +59,8 @@ A memory can suggest a Skill or MCP tool. The host independently checks its conf
 
 ### What belongs in Friday Chat
 
+The personal CLI and `friday-being/client` use the same host in Being. It issues a shared grant for each owner session and revokes it when that session changes. Only the native runtime can decide to dispatch an operation.
+
 Chat presents the conversations and the owner's controls. It can show a memory's source, offer corrections, suspend an individual and explain a budget decision. The service owns durable lifecycle and personal memory so a browser tab never has to remain open to schedule work.
 
 Existing Chat data needs an authorized import. Preserve conversation boundaries, owner pins, corrections and deletion choices. Keep human-to-human encrypted messages outside automatic learning. A browser-bound credential requires an explicit unlock or separate delegation before unattended access. An unavailable key leaves maintenance pending.

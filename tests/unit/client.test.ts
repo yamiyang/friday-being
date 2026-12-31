@@ -1,0 +1,286 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import {
+  readFileSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  mkdirSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { openBeing } from '../../packages/being/src/index.js'
+import { openLibrary, validateProvider } from '../../packages/being/src/client.js'
+const identity = { name: 'River', gender: '', persona: 'reader' }
+const model = { baseURL: 'https://test.invalid/v1', model: 'test', apiKey: 'fixture' }
+const signal = new AbortController().signal
+const clean: (() => void)[] = []
+afterEach(() => {
+  while (clean.length) clean.pop()!()
+})
+function directory() {
+  const home = mkdtempSync(join(tmpdir(), 'being-client-'))
+  clean.push(() => rmSync(home, { recursive: true, force: true }))
+  return home
+}
+function fixture(env: NodeJS.ProcessEnv = {}) {
+  const home = directory()
+  const library = openLibrary(home, env, home)
+  clean.push(library.close)
+  const transport = vi.fn<typeof fetch>()
+  return {
+    home,
+    library,
+    transport,
+    connect: () => library.open(identity, { ...model, transport, stream: true }),
+  }
+}
+const answer = (content = 'yes') =>
+  Response.json({
+    choices: [{ finish_reason: 'stop', message: { content } }],
+    usage: { completion_tokens: 1, prompt_tokens: 4 },
+  })
+test('opens one CLI identity and forwards native events and memory without adding instructions', async () => {
+  const { library, connect, transport } = fixture()
+  expect(library.list()).toEqual([])
+  expect(() => validateProvider({ ...model, apiKey: '' })).toThrow()
+  const p = connect()
+  expect(library.list()).toEqual([identity])
+  expect(p.busy()).toBe(false)
+  expect(p.viewing('one')).toBe(false)
+  const call = {
+    id: '1',
+    type: 'function',
+    function: {
+      name: 'memory_remember',
+      arguments: JSON.stringify({ label: 'Book', detail: 'Dune' }),
+    },
+  }
+  transport
+    .mockResolvedValueOnce(
+      Response.json({
+        choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [call] } }],
+        usage: { completion_tokens: 2, prompt_tokens: 3 },
+      }),
+    )
+    .mockResolvedValueOnce(answer())
+  const emit = vi.fn()
+  expect(await p.send('one', 'Store this', emit, signal)).toEqual({
+    type: 'done',
+    steps: 2,
+    used: 3,
+    output: 'yes',
+  })
+  expect(p.viewing('one')).toBe(true)
+  const body = JSON.parse(String(transport.mock.calls[0]![1]!.body))
+  expect(body.tools.map((t: any) => t.function.name)).toEqual(
+    p.tools.map((n) => n.replace('.', '_')),
+  )
+  expect(emit.mock.calls.map(([e]) => e.type)).toEqual([
+    'thinking',
+    'tool',
+    'result',
+    'thinking',
+    'text',
+  ])
+  const copy = library.open({ ...identity, persona: 'changed' })
+  const report = copy.inspect('one')
+  expect(report.balance.interactive).toBe(65533)
+  expect(report.learned[0]?.text).toBe('Dune')
+  expect(report.recent).toHaveLength(1)
+  expect(report.life.contacts).toBe(1)
+  expect(report.dreams).toEqual([])
+  expect(report.links).toEqual([])
+  expect(library.list()).toEqual([identity])
+  await expect(copy.send('one', 'hello', emit, signal)).rejects.toThrow()
+  await p.drain()
+})
+test('reports native budget exhaustion without contacting the model', async () => {
+  const { library, home, transport, connect } = fixture({
+    FRIDAY_BEING_DOMAIN: 'code',
+    FRIDAY_BEING_CRITIC_TOKENS: '0',
+  })
+  const db = new DatabaseSync(join(home, '.friday', 'being', 'memory.sqlite'))
+  openBeing(db, {
+    scope: { tenant: 'local', owner: 'self', id: identity.name },
+    identity,
+    allowance: { interactive: 0 },
+    now: Date.now,
+  })
+  db.close()
+  expect(library.list()).toEqual([identity])
+  expect(await connect().send('one', 'test', vi.fn(), signal)).toEqual({
+    type: 'error',
+    code: 'BEING_BUDGET',
+  })
+  expect(transport).not.toHaveBeenCalled()
+})
+test('refuses link redirection', () => {
+  const home = directory(),
+    dir = join(home, '.friday', 'being')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(home, 'target'), '')
+  symlinkSync(join(home, 'target'), join(dir, 'memory.sqlite'))
+  expect(() => openLibrary(home, {})).toThrow()
+})
+test.each([
+  [401, 'PROVIDER_AUTH'],
+  [503, 'PROVIDER_UNAVAILABLE'],
+  [409, 'PROVIDER_REQUEST'],
+])('holds only failed native reservations for HTTP %i', async (status, code) => {
+  const { transport, connect } = fixture()
+  transport.mockResolvedValueOnce(new Response('private', { status: Number(status) }))
+  const p = connect()
+  expect(await p.send('one', 'test', vi.fn(), signal)).toEqual({ type: 'error', code })
+  expect(p.busy()).toBe(false)
+})
+test('forwards SSE deltas, keeps reviewer separate and respects cancellation', async () => {
+  const { transport, connect } = fixture({ FRIDAY_BEING_CRITIC_MODEL: 'review' })
+  const p = connect()
+  const rows = [
+    { choices: [{ delta: { reasoning_content: 'checking' }, finish_reason: null }] },
+    { choices: [{ delta: { content: '' }, finish_reason: null }] },
+    {
+      choices: [{ delta: { content: 'yes' }, finish_reason: 'stop' }],
+      usage: { completion_tokens: 2, prompt_tokens: 3 },
+    },
+  ]
+  transport.mockResolvedValueOnce(
+    new Response(
+      rows.map((r) => 'data: ' + JSON.stringify(r) + '\n\n').join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    ),
+  )
+  const emit = vi.fn()
+  expect((await p.send('one', 'test', emit, signal)).type).toBe('done')
+  expect(emit).toHaveBeenCalledWith({ type: 'reasoning', text: 'checking' })
+  transport.mockResolvedValueOnce(answer()).mockResolvedValueOnce(answer())
+  await p.send('one', 'thanks', emit, signal)
+  await p.drain()
+  expect(JSON.parse(String(transport.mock.calls[2]![1]!.body)).model).toBe('review')
+  expect((await p.send('one', 'cancelled', emit, AbortSignal.abort())).type).toBe('error')
+})
+test('can reopen a native database without losing an identity', () => {
+  const home = directory()
+  const a = openLibrary(home, {})
+  a.open(identity)
+  a.close()
+  const b = openLibrary(home, {})
+  try {
+    expect(b.list()).toEqual([identity])
+  } finally {
+    b.close()
+  }
+})
+
+function tool(name: string, args: Record<string, string>) {
+  return Response.json({
+    choices: [
+      {
+        finish_reason: 'tool_calls',
+        message: {
+          tool_calls: [
+            { id: 'c', type: 'function', function: { name, arguments: JSON.stringify(args) } },
+          ],
+        },
+      },
+    ],
+    usage: { prompt_tokens: 1, completion_tokens: 1 },
+  })
+}
+test('personal sessions share real files without sharing context or enabling the Critic to act', async () => {
+  const { home, transport, connect } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  expect(p.tools).toContain('sandbox.exec')
+  const emit = vi.fn()
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { path: 'file.txt', content: 'test' }))
+    .mockResolvedValueOnce(answer('first reply'))
+  expect((await p.send('one', 'write file', emit, signal)).type).toBe('done')
+  expect(readFileSync(join(home, 'file.txt'), 'utf8')).toBe('test')
+  expect(emit.mock.calls.map(([e]) => e.type)).toEqual([
+    'thinking',
+    'tool',
+    'result',
+    'thinking',
+    'text',
+  ])
+  transport.mockResolvedValueOnce(answer()).mockResolvedValueOnce(answer())
+  await p.send('one', 'follow up', emit, signal)
+  expect(String(transport.mock.calls[2]![1]!.body)).toContain('first reply')
+  await p.send('two', 'new', emit, signal)
+  expect(String(transport.mock.calls[3]![1]!.body)).not.toContain('first reply')
+  await p.drain()
+})
+test.each(['approve', 'refuse', 'disconnect', 'delivery failure'])(
+  'sensitive changes need a single live scoped decision: %s',
+  async (mode) => {
+    const { home, transport, connect } = fixture()
+    const p = connect()
+    const abort = new AbortController()
+    const args = { path: 'package.json', content: '{}' }
+    transport.mockResolvedValueOnce(tool('fs_write', args)).mockResolvedValueOnce(answer())
+    let id = ''
+    let approval = false
+    const result = await p.send(
+      'one',
+      'save',
+      (event) => {
+        if (event.type === 'tool') id = event.id
+        if (event.type !== 'approval') return
+        approval = true
+        expect(event).toEqual({ type: 'approval', name: 'fs.write', id, args })
+        expect(existsSync(join(home, 'package.json'))).toBe(false)
+        expect(p.approve('two', id, true)).toBe(false)
+        expect(p.approve('one', 'unknown', true)).toBe(false)
+        if (mode === 'disconnect') return abort.abort()
+        if (mode === 'delivery failure') throw Error('closed')
+        expect(p.approve('one', id, mode === 'approve')).toBe(true)
+      },
+      abort.signal,
+    )
+    expect(approval).toBe(true)
+    expect(p.approve('one', id, true)).toBe(false)
+    expect(p.busy()).toBe(false)
+    expect(existsSync(join(home, 'package.json'))).toBe(mode === 'approve')
+    if (mode === 'approve') expect(result.type).toBe('done')
+    else if (mode !== 'disconnect') expect(result).toEqual({ type: 'error', code: 'DENIED' })
+  },
+)
+test('the CLI and owner client respect the same host opt-outs', async () => {
+  for (const env of [{ FRIDAY_BEING_BODY: 'none' }, { FRIDAY_LOCAL_EXEC: '0' }]) {
+    const { transport, connect } = fixture(env)
+    const p = connect()
+    expect(p.tools.includes('fs.read')).toBe(!env.FRIDAY_BEING_BODY)
+    expect(p.tools).not.toContain('sandbox.exec')
+    transport.mockResolvedValueOnce(answer())
+    await p.send('one', 'hello', vi.fn(), signal)
+    expect(
+      JSON.parse(String(transport.mock.calls[0]![1]!.body)).tools.map((t: any) => t.function.name),
+    ).toEqual(p.tools.map((n) => n.replace('.', '_')))
+  }
+})
+test('while approval is pending another call cannot replace the session or its outstanding decision', async () => {
+  const { connect, transport } = fixture()
+  const p = connect()
+  transport.mockResolvedValueOnce(tool('fs_write', { path: 'package.json', content: '{}' }))
+  let ready!: (id: string) => void
+  const approval = new Promise<string>((resolve) => {
+    ready = resolve
+  })
+  const result = p.send(
+    'one',
+    'write',
+    (event) => {
+      if (event.type === 'approval') ready(event.id)
+    },
+    signal,
+  )
+  const id = await approval
+  expect(await p.send('two', 'hello', vi.fn(), signal)).toEqual({ type: 'error', code: 'BUSY' })
+  expect(p.approve('one', id, false)).toBe(true)
+  expect((await result).type).toBe('error')
+  expect(transport).toHaveBeenCalledOnce()
+})

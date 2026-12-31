@@ -12,6 +12,21 @@ function topics(label: string) {
   return result
 }
 
+export function dreamLinks<T>(items: readonly { id: T; label: string }[]) {
+  const notes = items.slice(0, 64).map(({ id, label }) => ({ id, words: topics(label), degree: 0 }))
+  const links: [T, T][] = []
+  for (const [i, a] of notes.entries()) {
+    for (const b of notes.slice(i + 1)) {
+      if (a.degree >= 3) break
+      if (b.degree >= 3 || ![...a.words].some((w) => b.words.has(w))) continue
+      links.push([a.id, b.id])
+      a.degree++
+      b.degree++
+    }
+  }
+  return links
+}
+
 export function dreaming(db: DatabaseSync, key: string) {
   db.exec(`CREATE TABLE IF NOT EXISTS dream_v1 (
     space TEXT, a INTEGER,b INTEGER,PRIMARY KEY(space,a,b)) STRICT`)
@@ -20,18 +35,10 @@ export function dreaming(db: DatabaseSync, key: string) {
     const notes = db
       .prepare('SELECT revision,label FROM notes WHERE space=? ORDER BY revision DESC LIMIT 64')
       .all(key)
-      .map((n) => ({ id: Number(n.revision), words: topics(String(n.label)), degree: 0 }))
+      .map((n) => ({ id: Number(n.revision), label: String(n.label) }))
     db.prepare('DELETE FROM dream_v1 WHERE space=?').run(key)
     const add = db.prepare('INSERT INTO dream_v1 VALUES(?,?,?)')
-    for (const [i, a] of notes.entries()) {
-      for (const b of notes.slice(i + 1)) {
-        if (a.degree >= 3) break
-        if (b.degree >= 3 || ![...a.words].some((w) => b.words.has(w))) continue
-        add.run(key, a.id, b.id)
-        a.degree++
-        b.degree++
-      }
-    }
+    for (const [a, b] of dreamLinks(notes)) add.run(key, a, b)
   }
   function edges(): Edge[] {
     return db

@@ -9,6 +9,8 @@ import { main } from '../dist/cli.js'
 await setImmediate()
 process.exitCode = await main(process.argv.slice(2), {
   home: homedir(),
+  cwd: process.cwd(),
+  interactive: !!(process.stdin.isTTY && process.stdout.isTTY),
   env: process.env,
   input: process.stdin,
   output: process.stdout,

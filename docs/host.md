@@ -6,7 +6,23 @@
 
 The CLI runs a local TypeScript library for one trusted user. The chat terminal and the optional foreground runner share a local SQLite database. Each CLI connection waits up to three seconds for a busy writer. The host selects the individual, the audience, the destination model and the allowed activities. Do not pass client-supplied scope, grants, receipts or budgets through to these methods. The [local clock](lifecycle.md#local-lifecycle-in-04) is opt-in. The host has no HTTP listener or Chat data import.
 
-The runtime depends on the public [Friday Agent SDK](https://github.com/yamiyang/friday) through a pinned local archive. The [CLI](../packages/being/src/cli.ts) uses the SDK's OpenAI-compatible provider, tool dispatch and authorization loop. No local shell or filesystem tools are exposed to the model.
+The runtime depends on the public [Friday Agent SDK](https://github.com/yamiyang/friday) through a pinned local archive. The [CLI](../packages/being/src/cli.ts) uses the SDK's OpenAI-compatible provider, tool dispatch and authorization loop. The CLI and the personal client both create a [shared local workspace](cli.md#shared-localbody) by default.
+
+## Body access
+
+An individual opened with `openBeing` has no Body by default. For an owner turn a trusted host can call `person.send(turn, provider, signal, { grant, review })`. Issue the grant with `createBodyAuthority` exported by `friday-being` so it belongs to the same SDK instance. Bind it to the tenant, `person.principal` and `turn.session`. The principal derives from the tenant, owner and individual ID. The adapter supplies the workspace. Keep all authorization objects out of serialized turns.
+
+Private grants are automatic for the owner. Shared grants review sensitive operations. Borrowed grants require an expiry and review each action by default. A review callback receives the proposed action and must resolve to true to permit it. Memory proposals still follow their own validation and learning policy. The host revokes the grant and closes the adapter when done.
+
+The recent conversation window changes with the grant ID. Revocation stops future access and cannot erase delivered replies or saved memories. Team turns reject Body grants. Maintenance, scheduled rest, the Critic and shared relays receive no local grant.
+
+## Personal client
+
+Import `openLibrary` from `friday-being/client`. The trusted launcher calls `openLibrary(home, env)` once. The default workspace is the directory where the service starts. The optional third argument is a host-selected root. Never derive this value from an HTTP request. The client and CLI share the [personal host](../packages/being/src/personal.ts) for identity, allowance, learning, Critic and workspace policy.
+
+Call `library.open(identity, provider)` for a connection. Read `connection.tools` to display its capabilities. Forward each turn through `connection.send(session, message, emit, signal)`. A pending `approval` event uses the matching tool ID. Relay the authenticated owner’s choice to `connection.approve(session, id, allow)`. A stale or mismatched decision returns false. Aborting the turn cancels a pending review. On shutdown abort live streams, wait for them to finish, await `connection.drain()` and then call `library.close()`.
+
+Opening an identity for inspection never grants file access. A new conversation replaces the previous grant. Use `FRIDAY_LOCAL_EXEC=0` to disable commands or `FRIDAY_BEING_BODY=none` to omit the workspace. The browser cannot grant itself trust.
 
 ## macOS Keychain
 
@@ -57,9 +73,13 @@ Use a private, writable database path for persistence. The supplied database and
 
 ## Hosted sessions
 
-`createBeingSession(options, journal?)` is the public entry point for Friday Chat. The underlying Agent SDK handles streaming, per-turn budgets and execution. The host supplies its own approved model, tool grants, identity, pinned notes, history and approval function. Each `send(message, review?, facts?)` uses a fixed snapshot of Psyche and a private read-only `introspect` tool. The actor receives recalled facts as untrusted reference data. Fatigue can reduce the number of incidental facts to six while keeping matching facts. A denied action records a stopped turn. Delivery success alone carries no quality rating.
+`createBeingSession(options, journal?)` serves custom hosts that provide their own journal. The underlying Agent SDK handles streaming, per-turn budgets and execution. The host supplies its own approved model, tool grants, identity, pinned notes, history and approval function. Each `send(message, review?, facts?)` uses a fixed snapshot of Psyche and a private read-only `introspect` tool. The actor receives recalled facts as untrusted reference data. Fatigue can reduce the number of incidental facts to six while keeping matching facts. A denied action records a stopped turn. Delivery success alone carries no quality rating.
 
 The host owns a `BeingJournal` for exactly one individual. It supplies `now()` in epoch milliseconds, `read()` for chronological observations and `append(row)` to stage a completed outcome. Each observation holds completion time, delivery outcome and chosen strategy. The host should commit observations with the corresponding visible outcome. The projection uses the latest 128 observations. Omitting the journal creates an isolated in-memory session.
+
+Use `inspectBeing({read, now})` in the owner interface to project the same Psyche values used for the next turn. An observation may include measured output usage in `cost` and a host-recorded `rested` flag. An older entry without these fields has unknown cost and contributes its normal time-decayed fatigue. Only expose the qualitative `introspect` tool to the model.
+
+For local consolidation, `dreamLinks([{id, label}, ...])` accepts up to 64 authorized memory revisions in priority order. It finds overlapping terms and limits each revision to three links. The host controls timing, atomic storage and revocation. Resolve links against the current authorized memory set at display time.
 
 The hosted adapter shares the private feeling tool and the Psyche computation with the terminal. It uses the host's existing memory store, context window and spending limits. It starts no CLI worker, scheduled rest, notifications or background Critic calls. The optional `extractMemory` helper runs a single statement with its own instructions, a 256-token output ceiling and no conversation tools. Use `openBeing` for direct control of a personal SQLite graph, lifecycle, separate wallet and Critic.
 

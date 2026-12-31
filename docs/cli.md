@@ -19,6 +19,21 @@ At `You >`, type a message and press Enter. Node.js may print a SQLite experimen
 
 The [personal host](host.md) allows the model to save private claims. It sends memory labels and requested evidence to the configured provider. In private chat the model can request a brief impression of how it feels through a read-only tool. SQLite stores private data in plaintext under `~/.friday/being/memory.sqlite`. A fresh installation contains no seeded memories.
 
+## Shared LocalBody
+
+The personal CLI and Friday Chat both use this policy. Start in a trusted directory. The CLI shares the current directory with the selected individual for this invocation. Files persist. The host releases the grant on exit. The CLI uses its own current directory even if Friday Agent has a saved remote destination.
+
+```sh
+friday-being
+friday-being run "Read README.md and summarize the setup steps."
+friday-being --no-body
+FRIDAY_LOCAL_EXEC=0 friday-being
+```
+
+Ordinary file reads, edits and simple inspections such as `pwd`, `ls` and `git status` run automatically. The model provider may receive file contents and command output. Sensitive actions such as changing `package.json` and running general shell commands need a terminal confirmation. Only `y` or `yes` approves the displayed action. Without a terminal the CLI denies it. Declining ends the turn and leaves chat open.
+
+A command runs with your account permissions and can reach outside the project. Set `FRIDAY_LOCAL_EXEC=0` to remove the terminal. Set `FRIDAY_BEING_BODY=none` before launching either app for a conversation without workspace tools. In the CLI, use `--no-body` to remove both file and terminal tools while retaining private memory and introspection. Use `--trust` only when you intend to skip all Body confirmations for that invocation. For one-shot use, place either flag after `run` and before the message. The flags are mutually exclusive.
+
 ## Let Friday rest between conversations
 
 An individual starts dormant. The first admitted private message wakes it. Open a second terminal and run `friday-being start` to keep a local clock running while chat is closed. You can inspect the same individual from either terminal.
@@ -67,7 +82,7 @@ These commands run locally. No model call is needed. Set `FRIDAY_BEING_DOMAIN` t
 
 ## Embed Being in a chat service
 
-[Friday Chat](https://github.com/yamiyang/friday-chat) uses `createBeingSession` for personal and gateway conversations. Pass the host’s model, identity, approved tools, callbacks and conversation context. A private journal preserves recent outcomes across sessions. The host can keep transcript encryption, memory controls and approvals in one place.
+[Friday Chat](https://github.com/yamiyang/friday-chat) uses the personal [client API](host.md#personal-client) from this package. It forwards the owner’s message and decisions, displays native events and stores transcripts. For a separate application that owns its own journal, use the lower-level hosted session API.
 
 ```ts
 const session = createBeingSession(options, journal)
@@ -80,7 +95,7 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ```sh
 pnpm pack:cli
-npm install -g --ignore-scripts ./dist/friday-being-0.6.0.tgz
+npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.1.tgz
 friday-being chat
 friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat

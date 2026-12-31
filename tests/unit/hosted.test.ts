@@ -177,3 +177,21 @@ test('a host extraction is a single bounded statement without actor capabilities
   })
   expect(JSON.stringify(calls)).not.toMatch(/secret|Rae|Editor|introspect/)
 })
+
+test('owner inspection projects the same recent state, including completed rest and measured costs', () => {
+  const { host, rows } = fixture()
+  expect(sdk.inspectBeing(host)).toMatchObject({ emotion: 'calm', pleasure: 50, fatigue: 0 })
+  rows.push({ finished: 100, outcome: 'delivered', strategy: 'direct', cost: 38, rested: true })
+  expect(sdk.inspectBeing(host)).toMatchObject({
+    emotion: 'satisfaction',
+    fatigue: 0,
+    signals: { cost: 38 },
+  })
+  expect(
+    sdk.dreamLinks([
+      { id: 'a', label: 'Tokyo night' },
+      { id: 'b', label: 'Tokyo sunrise' },
+      { id: 'c', label: 'Paris' },
+    ]),
+  ).toEqual([['a', 'b']])
+})

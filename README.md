@@ -30,6 +30,8 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm start
 ```
 
+**Shared LocalBody is on by default.** Launch in a trusted project. Ordinary file edits persist. File contents may reach your provider. Host commands can reach outside the project. Use `friday-being --no-body` for conversation without workspace tools. [Review permissions](docs/cli.md#shared-localbody)
+
 Type `/psyche` to inspect the next turn, `/critic` to see review costs, or `/exit` to quit. [Install the global command](docs/cli.md#install-the-terminal-command) to run `friday-being start` in another terminal for scheduled rest.
 
 > **Privacy and cost.** The CLI stores local memory in plaintext SQLite. Your provider can receive recalled evidence and excerpts for automatic reviews. The Critic has a separate daily budget. Set `FRIDAY_BEING_CRITIC_TOKENS=0` to disable it. [Budget controls](docs/host.md#budget-boundaries)
@@ -38,7 +40,7 @@ Type `/psyche` to inspect the next turn, `/critic` to see review costs, or `/exi
 
 [Friday Agent](https://github.com/yamiyang/friday) executes each task. **Friday Being** carries experience between tasks. [Friday Chat](https://github.com/yamiyang/friday-chat) lets you talk to several agents and inspect their memories in a browser.
 
-The personal edition of Chat embeds [`createBeingSession`](docs/host.md#hosted-sessions) and keeps its own encrypted journals. The standalone CLI manages a separate memory store, Critic, and optional clock. Chat starts none of those CLI services.
+The personal edition of Chat imports `friday-being/client`. It shares the CLI’s local identities, memories, budgets and [workspace policy](docs/cli.md#shared-localbody). Each session gets its own authorization. Chat stores transcripts separately and forwards decisions to Being.
 
 ## Contributing
 
