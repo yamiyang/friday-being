@@ -142,7 +142,7 @@ test('tired attention prunes only incidental entries, keeps shared knowledge and
   expect(directory(m.inputs[7]!)).toHaveLength(6)
   expect(directory(m.inputs[7]!).at(-1)!.label).toBe(teamNotes[0]!.label)
   expect(rejected).toEqual({ status: 'completed', output: 'no evidence', usage: 8 })
-  expect(JSON.parse(m.inputs[8]!.history[0]!.result).status).toBe('unavailable')
+  expect(JSON.parse(m.inputs[8]!.history[0]!.result).error.code).toBe('UNAVAILABLE')
   expect(JSON.stringify(m.inputs[8]!)).not.toContain(hiddenDetail)
   const selected = directory(m.inputs[9]!).map((n) => n.label)
   expect(selected).toHaveLength(10)

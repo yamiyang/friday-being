@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createFriday,
+  ToolFailure,
   type BodyGrant,
   type Action,
   type ModelProvider,
@@ -173,11 +174,6 @@ export function openBeing(
                         entries: visible.map(({ ref, label }) => ({ ref, label })),
                         hint: 'Use an entry ref only when relevant. If the list is empty, answer now without recalling a memory.',
                       })
-                    if (!visible.some((entry) => entry.ref === ref))
-                      return JSON.stringify({
-                        status: 'unavailable',
-                        hint: 'No evidence was retrieved. Use only a ref from the current directory or answer without that memory. Do not repeat this lookup.',
-                      })
                     const note = graph.recall(
                       view,
                       user,
@@ -201,6 +197,12 @@ export function openBeing(
                   execute({ label, detail }, { operationId }) {
                     const at = now()
                     if (stale()) throw Error('STALE_VIEW')
+                    try {
+                      text(label!)
+                      text(detail!, 4096)
+                    } catch {
+                      throw new ToolFailure('INVALID_ARGUMENTS')
+                    }
                     profile.revision = store.record(
                       {
                         event: operationId,
@@ -298,8 +300,6 @@ export function openBeing(
         let allow = false
         try {
           if (action.name === 'memory.remember') {
-            text(action.args.label!)
-            text(action.args.detail!, 4096)
             allow = learn
           } else {
             allow = (await access?.review?.(structuredClone(action))) === true

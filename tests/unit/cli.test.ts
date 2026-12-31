@@ -209,7 +209,7 @@ test('low funds halt chat before the request and invalid tool arguments never be
       usage: { prompt_tokens: 7, completion_tokens: 1 },
     }),
   )
-  expect((await run(['chat'], env, 'hello\n')).code).toBe(1)
+  expect((await run(['chat'], env, 'hello\n')).code).toBe(0)
   transport.mockImplementation(async () =>
     Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'yes' } }] }),
   )
@@ -217,7 +217,7 @@ test('low funds halt chat before the request and invalid tool arguments never be
   const result = await run(['chat'], env, 'question\n')
   expect(result.output).toContain('fund')
   expect(result.code).toBe(1)
-  expect(transport).toHaveBeenCalledTimes(30)
+  expect(transport).toHaveBeenCalledTimes(31)
 })
 test('a blank settlement cannot release a pending reservation', async () => {
   const { run, transport } = session()
@@ -692,4 +692,24 @@ test('host bodyless setting applies to personal CLI sessions too', async () => {
   expect((await run([], { ...env, FRIDAY_BEING_BODY: 'none' }, '/exit\n')).output).toContain(
     'No Body',
   )
+})
+
+test('changing the authorized view during inference stops delivery without retrying', async () => {
+  const { run, transport, home } = session()
+  transport.mockImplementationOnce(async () => {
+    const db = new DatabaseSync(join(home, '.friday', 'being', 'memory.sqlite'))
+    const person = openBeing(db, {
+      scope: { tenant: 'local', owner: 'self', id: 'Friday' },
+      now: () => 42,
+      maxOutput: 2048,
+    })
+    person.grantTeam(true)
+    db.close()
+    return reply('stale')
+  })
+  const result = await run(['run', 'question'])
+  expect(result.output).toContain('Request stopped (invalidated)')
+  expect(result.output).not.toContain('stale')
+  expect(result.code).toBe(1)
+  expect(transport).toHaveBeenCalledOnce()
 })

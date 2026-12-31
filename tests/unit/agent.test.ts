@@ -207,18 +207,21 @@ test('owner learning cannot be enabled by a team message or a maintenance sugges
   m.verify()
   db.close()
 })
-test('refuses malformed claims before approval and invalidates proposals based on a forgotten view', async () => {
+test('reports malformed claims before writing and invalidates proposals based on a forgotten view', async () => {
   const db = new DatabaseSync(':memory:')
   const a = openBeing(db, { ...options, learnFromOwner: true })
   a.record(note)
   const m = script(
     () => ({ ...remember, action: { ...remember.action, args: { label: '', detail: 'x' } } }),
+    'cannot save',
     () => {
       a.forget(note.id, 1)
       return remember
     },
   )
-  expect(await a.send(turn, m.provider)).toMatchObject({ status: 'failed', output: 'denied' })
+  expect(await a.send(turn, m.provider)).toMatchObject({ status: 'completed', usage: 8 })
+  expect(JSON.parse(m.inputs[1]!.history[0]!.result).error.code).toBe('INVALID_ARGUMENTS')
+  expect(a.directory(turn, '')).toHaveLength(1)
   expect(await a.send({ ...turn, event: 'q2' }, m.provider)).toMatchObject({
     status: 'invalidated',
   })
@@ -394,7 +397,7 @@ test('foreign, invented and expired refs have the same recoverable result withou
     })
     m.verify()
     const body = m.inputs[1]!.history[0]!.result
-    expect(JSON.parse(body).status).toBe('unavailable')
+    expect(JSON.parse(body).error.code).toBe('UNAVAILABLE')
     expect(body).not.toContain(handle)
     expect(body).not.toContain(note.detail)
     responses.push(body)

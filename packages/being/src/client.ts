@@ -23,7 +23,7 @@ export type Event =
   | { type: 'thinking' }
   | { type: 'text' | 'reasoning'; text: string }
   | { type: 'tool' | 'approval'; name: string; id: string; args: Record<string, string> }
-  | { type: 'result'; name: string; id: string; result: string }
+  | { type: 'result'; name: string; id: string; result: string; failed?: true }
 export type Reply =
   | { type: 'done'; steps: number; used: number; output: string }
   | { type: 'error'; code: string }
@@ -157,7 +157,13 @@ function connectBeing(
       async *generate(input, request) {
         const prior = input.history.at(-1)
         if (prior)
-          emit({ type: 'result', id: action, name: prior.action.name, result: prior.result })
+          emit({
+            type: 'result',
+            id: action,
+            name: prior.action.name,
+            result: prior.result,
+            ...(prior.failed && { failed: true as const }),
+          })
         steps++
         emit({ type: 'thinking' })
         for await (const event of provider.generate(input, request)) {
@@ -171,7 +177,14 @@ function connectBeing(
           if (event.type === 'completed' && event.reply.kind === 'tool') {
             const { name, args } = event.reply.action
             action = randomUUID()
-            emit({ type: 'tool', name, args: structuredClone(args), id: action })
+            emit({
+              type: 'tool',
+              name,
+              args: Object.fromEntries(
+                Object.entries(args).filter(([, value]) => typeof value === 'string'),
+              ),
+              id: action,
+            })
           }
           yield event
         }

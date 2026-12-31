@@ -175,7 +175,7 @@ test('can reopen a native database without losing an identity', () => {
   }
 })
 
-function tool(name: string, args: Record<string, string>) {
+function tool(name: string, args: Record<string, unknown>) {
   return Response.json({
     choices: [
       {
@@ -307,4 +307,29 @@ test('Chat can finish a turn when the model mistakes the directory identifier fo
     entries: [],
   })
   expect(p.inspect('one').balance.pending).toBeNull()
+})
+test('invalid file arguments reach the actor as a failed result without review or execution', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  const emit = vi.fn()
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { path: 42 }))
+    .mockResolvedValueOnce(answer('explained'))
+  expect(await p.send('one', 'save', emit, signal)).toMatchObject({
+    type: 'done',
+    steps: 2,
+    output: 'explained',
+  })
+  const reply = JSON.parse(String(transport.mock.calls[1]![1]!.body)).messages.at(-1)
+  expect(reply).toMatchObject({ role: 'tool', tool_call_id: 'c' })
+  expect(JSON.parse(reply.content)).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENTS' },
+  })
+  expect(emit.mock.calls[1]![0].args).toEqual({})
+  expect(emit.mock.calls[2]![0]).toMatchObject({
+    type: 'result',
+    failed: true,
+    result: reply.content,
+  })
 })

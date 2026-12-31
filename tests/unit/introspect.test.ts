@@ -96,17 +96,25 @@ test('an impression is fixed for the turn, isolated by individual and cannot nam
 test('a forged team or maintenance call and extra arguments cannot read a private impression', async () => {
   const { db, a } = fixture()
   a.grantTeam(true)
-  const m = script(look, look, () => ({
-    kind: 'tool',
-    action: { name: 'introspect', args: { id: 'other' } },
-  }))
+  const m = script(
+    look,
+    look,
+    () => ({
+      kind: 'tool',
+      action: { name: 'introspect', args: { id: 'other' } },
+    }),
+    'answer',
+  )
   for (const result of [
     await a.send({ ...turn, audience: 'team' }, m.provider),
     await a.maintain('maintenance', m.provider),
-    await a.send({ ...turn, event: 'extra' }, m.provider),
   ]) {
     expect(result).toMatchObject({ status: 'failed', output: 'invalid_tool' })
   }
+  expect(await a.send({ ...turn, event: 'extra' }, m.provider)).toMatchObject({
+    status: 'completed',
+  })
+  expect(JSON.parse(m.inputs[3]!.history[0]!.result).error.code).toBe('INVALID_ARGUMENTS')
   m.verify()
   for (const input of m.inputs.slice(0, 2)) {
     expect(input.tools).toEqual(['memory.read'])

@@ -1,3 +1,4 @@
+import { ToolFailure } from 'fridai-sdk'
 import type { Strategy } from './psyche.js'
 import { digest, text, type initialize, type Note } from './store.js'
 import { rank, type Edge } from './graph.js'
@@ -115,7 +116,7 @@ export function memory(store: Store, notes: readonly Note[] = [], dreams: () => 
     ) {
       const current = project(view, query, strategy, focused)
       const hit = current.find((n) => n.entry.ref === ref)
-      if (!hit) throw Error('UNAVAILABLE')
+      if (!hit) throw new ToolFailure('UNAVAILABLE')
       const note =
         hit.entry.space === 'team' ? rules.get(hit.id)! : store.evidence(hit.id, hit.revision)
       if (hit.entry.space === 'private') {
