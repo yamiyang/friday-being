@@ -1,19 +1,23 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { LocalBody, localPolicyActive, readLocalPolicy } from 'fridai-sdk/body'
-export {
-  createLocalPolicy,
-  readLocalPolicy,
-  saveLocalPolicy,
-  type LocalPolicy,
-} from 'fridai-sdk/body'
-import {
-  createBodyAuthority,
-  type BodyGrant,
-  type BodyCapability,
-  type ModelProvider,
-} from 'fridai-sdk'
+import { localBodyTransfers, type LocalBodyTransfers, type ModelProvider } from 'fridai-sdk'
 import { openBeing, type BodyAccess, type Identity } from './index.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
+
+// Agent owns the transfer of LocalBody. Being only supplies this host's settings.
+export function personalBodies(
+  home: string,
+  env: NodeJS.ProcessEnv,
+  root: string,
+  now: () => number,
+) {
+  return localBodyTransfers({
+    home,
+    root,
+    now,
+    exec: (env.FRIDAY_LOCAL_EXEC ?? '1') === '1',
+    enabled: env.FRIDAY_BEING_BODY !== 'none',
+  })
+}
 
 // One policy for trusted personal hosts. Opening an identity for inspection
 // never opens a workspace. The caller chooses the directory outside the turn.
@@ -21,8 +25,7 @@ export function openPersonal(
   db: DatabaseSync,
   identity: Identity,
   env: NodeJS.ProcessEnv,
-  home: string,
-  root: string,
+  bodies: LocalBodyTransfers,
   now: () => number,
   reviewer?: ModelProvider,
   mode?: string,
@@ -39,61 +42,19 @@ export function openPersonal(
     learnFromOwner: true,
     critic: { provider: reviewer, dailyTokens: Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192) },
   })
-  const shared = mode !== '--no-body' && env.FRIDAY_BEING_BODY !== 'none'
-  const exec = (env.FRIDAY_LOCAL_EXEC ?? '1') === '1'
-  const capabilities: BodyCapability[] = ['fs.write', 'fs.read']
-  if (exec) capabilities.push('sandbox.exec')
-  let active: { body: LocalBody; grant: BodyGrant; mode: string } | undefined
-  function release() {
-    if (!active) return
-    active.grant.revoke()
-    void active.body.close()
-    active = undefined
-  }
-  // The owner may change the saved mode at any time. An ended lease means no Body.
-  function lent() {
-    if (!shared) return
-    const policy = readLocalPolicy(home)
-    return localPolicyActive(policy, now()) ? policy : undefined
-  }
-  function tools() {
-    try {
-      return lent() ? capabilities : []
-    } catch {
-      return []
-    }
-  }
-  function access(session: string, review: BodyAccess['review']): BodyAccess | undefined {
-    const policy = lent()
-    if (!policy) {
-      release()
-      return
-    }
-    const saved = JSON.stringify(policy)
-    if (active?.grant.session !== session || active.mode !== saved) {
-      release()
-      // Full trust makes the individual the owner. Otherwise the user lends the Body.
-      const principal = policy.relationship === 'private' ? person.principal : 'user'
-      const binding = { tenant: scope.tenant, workspace: 'cwd', principal, session }
-      const body = new LocalBody({ scope: binding, root, exec })
-      const grant = createBodyAuthority(body, binding, now).issue({
-        ...policy,
-        principal: person.principal,
-        session,
-        capabilities,
-        approval: mode === '--trust' ? 'automatic' : undefined,
-      })
-      active = { body, grant, mode: saved }
-    }
-    return { grant: active.grant, review }
-  }
+  const recipient = { tenant: scope.tenant, workspace: 'cwd', principal: person.principal }
+  const body =
+    mode === '--no-body' ? undefined : bodies.connect(identity.name, recipient, mode === '--trust')
   return {
     ...person,
     scope,
-    shared,
-    lent,
-    release,
-    access,
-    tools: () => [...tools(), 'memory.read', 'memory.remember', 'introspect'],
+    shared: body !== undefined && bodies.inspect(identity.name).available,
+    lent: () => body?.policy(),
+    release: () => body?.release(),
+    access(session: string, review: BodyAccess['review']): BodyAccess | undefined {
+      const grant = body?.grant(session)
+      return grant && { grant, review }
+    },
+    tools: () => [...(body?.capabilities() ?? []), 'memory.read', 'memory.remember', 'introspect'],
   }
 }

@@ -10,9 +10,11 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openBeing } from '../../packages/being/src/index.js'
 import { openLibrary, validateProvider } from '../../packages/being/src/client.js'
+import { openPersonal, personalBodies } from '../../packages/being/src/personal.js'
 const identity = { name: 'River', gender: '', persona: 'reader' }
 const model = { baseURL: 'https://test.invalid/v1', model: 'test', apiKey: 'fixture' }
 const signal = new AbortController().signal
@@ -360,15 +362,21 @@ test('maps Being step limit exhaustion to a distinct error code', async () => {
   expect(transport).toHaveBeenCalledTimes(100)
 }, 20000)
 
-const mode = (home: string) => join(home, '.friday', 'local-body.json')
+function overwrite(home: string, value: string) {
+  const dir = join(home, '.friday', 'local-body')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, createHash('sha256').update('"River"').digest('hex') + '.json')
+  writeFileSync(file, value, { mode: 0o600 })
+}
 test('the saved mode reaches an open conversation on its next message', async () => {
   const { home, library, connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
   const p = connect()
-  expect(library.body()).toEqual({
+  expect(library.bodies.inspect('River')).toEqual({
     available: true,
     terminal: true,
     root: home,
     policy: { relationship: 'shared' },
+    active: true,
   })
   const review = vi.fn((event: any) => {
     if (event.type === 'approval') queueMicrotask(() => p.approve('one', event.id, true))
@@ -384,30 +392,29 @@ test('the saved mode reaches an open conversation on its next message', async ()
     return asked()
   }
   expect(await edit()).toBe(1)
-  expect(library.lend('private').policy).toEqual({ relationship: 'private' })
+  expect(library.bodies.transfer('River', 'private').policy).toEqual({ relationship: 'private' })
   expect(await edit()).toBe(0)
-  const lease = library.lend('borrowed', 1).policy
+  const lease = library.bodies.transfer('River', 'borrowed', 1).policy
   expect(lease).toMatchObject({ relationship: 'borrowed', expiresAt: expect.any(Number) })
   expect(await edit()).toBe(2)
-  library.lend('shared')
+  library.bodies.transfer('River', 'shared')
   expect(await edit()).toBe(1)
-  expect(() => library.lend('borrowed')).toThrow('INVALID_LOCAL_POLICY')
-  expect(library.body().policy).toEqual({ relationship: 'shared' })
+  expect(() => library.bodies.transfer('River', 'borrowed')).toThrow('INVALID_LOCAL_POLICY')
+  expect(library.bodies.inspect('River').policy).toEqual({ relationship: 'shared' })
   const reopened = openLibrary(home, {}, home)
   clean.push(reopened.close)
-  library.lend('private')
-  expect(reopened.body().policy).toEqual({ relationship: 'private' })
+  library.bodies.transfer('River', 'private')
+  expect(reopened.bodies.inspect('River').policy).toEqual({ relationship: 'private' })
 })
 test('an ended lease removes the workspace and keeps the conversation', async () => {
   const { home, library, connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
-  library.lend('private')
+  library.bodies.transfer('River', 'private')
   const p = connect()
   transport.mockImplementation(async () => answer())
   await p.send('one', 'hi', vi.fn(), signal)
-  writeFileSync(
-    mode(home),
-    JSON.stringify({ version: 1, relationship: 'borrowed', expiresAt: 1 }),
-    { mode: 0o600 },
+  overwrite(
+    home,
+    JSON.stringify({ version: 1, being: 'River', relationship: 'borrowed', expiresAt: 1 }),
   )
   expect(p.tools).toEqual(['memory.read', 'memory.remember', 'introspect'])
   expect(await p.send('one', 'still there?', vi.fn(), signal)).toMatchObject({ type: 'done' })
@@ -419,9 +426,9 @@ test('an ended lease removes the workspace and keeps the conversation', async ()
 })
 test('an unreadable mode closes the workspace until the owner saves another', async () => {
   const { home, library, connect, transport } = fixture()
-  writeFileSync(mode(home), 'broken')
+  overwrite(home, 'broken')
   const p = connect()
-  expect(library.body().policy).toBeNull()
+  expect(library.bodies.inspect('River').policy).toBeNull()
   expect(p.tools).not.toContain('fs.read')
   expect(await p.send('one', 'hi', vi.fn(), signal)).toEqual({
     type: 'error',
@@ -429,7 +436,47 @@ test('an unreadable mode closes the workspace until the owner saves another', as
   })
   expect(transport).not.toHaveBeenCalled()
   expect(p.busy()).toBe(false)
-  library.lend('shared')
+  library.bodies.transfer('River', 'shared')
   transport.mockResolvedValueOnce(answer())
   expect(await p.send('one', 'hi', vi.fn(), signal)).toMatchObject({ type: 'done' })
+})
+test('lending to one Being never changes what another may do', async () => {
+  const { home, library, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const other = { name: 'Alex', gender: '', persona: '' }
+  const open = (who: typeof other) => library.open(who, { ...model, transport })
+  const [river, alex] = [open(identity), open(other)]
+  library.bodies.transfer('River', 'private')
+  expect(library.bodies.inspect('River').policy).toEqual({ relationship: 'private' })
+  expect(library.bodies.inspect('Alex').policy).toEqual({ relationship: 'shared' })
+  async function edit(person: ReturnType<typeof open>) {
+    const kinds: string[] = []
+    transport
+      .mockResolvedValueOnce(tool('fs_write', { path: 'package.json', content: '{}' }))
+      .mockResolvedValueOnce(answer())
+    await person.send(
+      'one',
+      'edit',
+      (event) => {
+        kinds.push(event.type)
+        if (event.type === 'approval') queueMicrotask(() => person.approve('one', event.id, true))
+      },
+      signal,
+    )
+    return kinds.includes('approval')
+  }
+  expect(await edit(river)).toBe(false)
+  expect(await edit(alex)).toBe(true)
+  expect(existsSync(join(home, 'package.json'))).toBe(true)
+})
+test('opening without a body offers no workspace tools and records no transfer', () => {
+  const home = mkdtempSync(join(tmpdir(), 'being-no-body-'))
+  clean.push(() => rmSync(home, { recursive: true, force: true }))
+  const db = new DatabaseSync(':memory:')
+  clean.push(() => db.close())
+  const bodies = personalBodies(home, {}, home, Date.now)
+  const person = openPersonal(db, identity, {}, bodies, Date.now, undefined, '--no-body')
+  expect(person.tools()).toEqual(['memory.read', 'memory.remember', 'introspect'])
+  expect(person.shared).toBe(false)
+  expect(person.lent()).toBeUndefined()
+  expect(existsSync(join(home, '.friday'))).toBe(false)
 })

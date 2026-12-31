@@ -9,7 +9,7 @@ import {
   type CompatibleOptions,
   type ModelProvider,
 } from 'fridai-sdk'
-import { openPersonal } from './personal.js'
+import { openPersonal, personalBodies } from './personal.js'
 
 interface Host {
   home: string
@@ -147,8 +147,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       db,
       { name, gender: '', persona: '' },
       host.env,
-      host.home,
-      host.cwd,
+      personalBodies(host.home, host.env, host.cwd, host.now),
       host.now,
       { generate: (input, opts) => reviewer.generate(input, opts) },
       mode,
@@ -331,7 +330,8 @@ export async function main(argv: string[], host: Host): Promise<number> {
               ') · host commands are not sandboxed' +
               (mode === '--trust' ? ' · FULL TRUST' : '')
           : person.shared
-            ? 'No Body · the LocalBody lease has ended · change it with friday body mode'
+            ? 'No Body · the LocalBody lease has ended · change it with friday body mode --being ' +
+              JSON.stringify(name)
             : 'No Body',
       )
       print('Friday Being · ' + JSON.stringify(name) + ' · private memory on')
@@ -378,7 +378,8 @@ export async function main(argv: string[], host: Host): Promise<number> {
     if (e instanceof Error && e.message === 'INVALID_CRITIC_LIMIT')
       error = 'Set FRIDAY_BEING_CRITIC_TOKENS to a nonnegative integer.'
     if (e instanceof Error && e.message === 'INVALID_LOCAL_POLICY')
-      error = 'Cannot read the LocalBody mode. Save one with friday body mode or pass --no-body.'
+      error =
+        'Cannot read the LocalBody mode. Save one with friday body mode MODE --being NAME or pass --no-body.'
     if (e instanceof Error && e.message === 'KEYCHAIN_UNAVAILABLE')
       error =
         'Unable to read the configured macOS Keychain entry. Check that your login keychain is unlocked.'

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openBeing } from '../../packages/being/src/index.js'
 import { test, expect, vi, afterEach } from 'vitest'
@@ -745,10 +746,11 @@ test('chat reports the Being step limit clearly', async () => {
 }, 20000)
 
 function lend(home: string, value: object | string) {
-  mkdirSync(join(home, '.friday'), { recursive: true })
+  const dir = join(home, '.friday', 'local-body')
+  mkdirSync(dir, { recursive: true })
   writeFileSync(
-    join(home, '.friday', 'local-body.json'),
-    typeof value === 'string' ? value : JSON.stringify({ version: 1, ...value }),
+    join(dir, createHash('sha256').update('"Friday"').digest('hex') + '.json'),
+    typeof value === 'string' ? value : JSON.stringify({ version: 1, being: 'Friday', ...value }),
     { mode: 0o600 },
   )
 }
@@ -759,6 +761,8 @@ test('a saved full trust mode runs sensitive writes without a terminal', async (
   expect((await run(['run', 'save'])).code).toBe(0)
   expect(readFileSync(join(home, 'package.json'), 'utf8')).toBe('test')
   expect((await run([], env, '/exit\n')).output).toContain('LocalBody (private')
+  const other = { ...env, FRIDAY_BEING_NAME: 'River' }
+  expect((await run([], other, '/exit\n')).output).toContain('LocalBody (shared')
 })
 test('a lease reviews ordinary writes and shows when it ends', async () => {
   const { home, run, transport } = session()

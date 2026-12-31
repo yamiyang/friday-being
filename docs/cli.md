@@ -36,15 +36,15 @@ A command runs with your account permissions and can reach outside the project. 
 
 ### Change what Friday may do
 
-Shared is the default. Friday Agent saves a different mode for this account, and Friday Being and Friday Chat follow it.
+You own this computer and lend it to each Being separately. Shared is the default. Change one Being in its Friday Chat profile or with the `friday` command. A change never affects another Being.
 
 ```sh
-friday body mode private
-friday body mode borrowed --hours 8
-friday body mode shared
+friday body mode private --being River
+friday body mode borrowed --hours 8 --being River
+friday body mode shared --being River
 ```
 
-`private` gives every individual on this account full trust. File changes and host commands run without confirmation. `borrowed` asks before each action and ends after 1 to 720 hours. After that the conversation continues with no workspace tools until you choose again. The mode lives in `~/.friday/local-body.json`. A change applies to the next message and starts a fresh context window. Long-term memory is unaffected.
+`private` gives that Being full trust. File changes and host commands run without confirmation. `borrowed` asks before each action and ends after 1 to 720 hours. After that the conversation continues with no workspace tools until you choose again. Each Being has its own file in `~/.friday/local-body/`. The command without `--being` changes Friday Agent only. A change applies to the next message and starts a fresh context window. Long-term memory is unaffected.
 
 ## Let Friday rest between conversations
 
@@ -107,7 +107,7 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ```sh
 pnpm pack:cli
-npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.6.tgz
+npm install -g --ignore-scripts ./dist/friday-being-0.8.0-alpha.7.tgz
 friday-being chat
 friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat

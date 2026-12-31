@@ -12,7 +12,6 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
     const src = readFileSync(path, 'utf8')
     expect(src).not.toMatch(/\b(fetch|WebSocket|process|require|eval)\b|import\s*\(/)
     for (const { fileName } of ts.preProcessFile(src).importedFiles) {
-      if (path === 'packages/being/src/personal.ts' && fileName === 'fridai-sdk/body') continue
       if (path === 'packages/being/src/client.ts' && ['node:fs', 'node:path'].includes(fileName))
         continue
       if (
