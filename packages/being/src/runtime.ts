@@ -55,6 +55,7 @@ type Active = {
   }
 
   key: string
+  session: string
   actor: Actor
   events: Event[]
   prefix: string
@@ -302,6 +303,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         actor,
         stop,
         key,
+        session,
         offset: 0,
         prefix: '',
         events: [],
@@ -358,11 +360,31 @@ export function runtimeFactory(library: typeof openLibrary) {
         })
       return live.done
     }
+    function withSessions<T>(name: string, action: (store: ReturnType<Library['sessions']>) => T): T {
+      const store = library(home, env)
+      try {
+        return action(store.sessions(name))
+      } finally {
+        store.close()
+      }
+    }
     return {
       channels,
       busy: () => active.size > 0 || channels.busy(),
       submit,
       read,
+      sessions: {
+        list: (name: string) => withSessions(name, (store) => store.list()),
+        read: (name: string, session: string) => withSessions(name, (store) => store.read(session)),
+        stop(name: string, session: string) {
+          const live = active.get(name)
+          const running = live?.session === session
+          if (running) live!.stop.abort()
+          return withSessions(name, (store) => store.stop(session)) || running
+        },
+        interject: (name: string, session: string, value: string) =>
+          withSessions(name, (store) => store.interject(session, value)),
+      },
       recent(name: string) {
         return db
           .prepare(

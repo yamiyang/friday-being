@@ -87,6 +87,8 @@ export interface SocialOptions {
   respond(turn: Turn, access: BodyAccess, signal: AbortSignal): Promise<Outcome>
   /** Lend a Body to one conversation. Contacts get none by default. */
   body?(contact: Person, session: string): BodyLoan | undefined
+  /** Resolve and register an A2A conversation in the host's session index. */
+  session?(contact: Person, principal: string, contextId: string): string
   /** Decide about actions that are not covered by a Body loan. */
   review?(contact: Person, action: Action): Promise<boolean>
   /** Decide as the owner of a Body. */
@@ -190,14 +192,12 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     { principal, task }: Execution,
     user: string,
     stop: AbortSignal,
-    attachments?: ImageAttachment[],
+    attachments: ImageAttachment[] | undefined,
+    parts: unknown[],
   ) {
-    const session = digest(
-      'a2a',
-      principal,
-      task.contextId,
-      ...(contact.access ? [contact.access] : []),
-    )
+    const session =
+      options.session?.(contact, principal, task.contextId!) ??
+      digest('a2a', principal, task.contextId, ...(contact.access ? [contact.access] : []))
     const loan = contact.access === 'chat' ? undefined : options.body?.(contact, session)
     if (loan) tasks.touch(principal, task.id)
     let reached: string | undefined
@@ -221,10 +221,11 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     return options.respond(
       {
         audience: contact.owner ? 'owner' : 'peer',
-        contact: { name: contact.name, kind: contact.kind },
+        contact: { id: contact.id, name: contact.name, kind: contact.kind },
         session,
         user,
         event: 'a2a:' + task.id,
+        parts,
         ...(attachments?.length ? { attachments } : {}),
       },
       {
@@ -261,7 +262,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
       if (!allowed) return yield { state: 'TASK_STATE_REJECTED' }
       yield { state: 'TASK_STATE_WORKING' }
       restricted = contact.access === 'delegate'
-      outcome = await converse(contact, run, user, stop, attachments)
+      outcome = await converse(contact, run, user, stop, attachments, message.parts)
     } finally {
       turns.leave(principal)
       release()

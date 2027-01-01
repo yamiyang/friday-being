@@ -25,6 +25,10 @@ type Control =
   | { op: 'approve'; task: TurnKey; id: string; allow: boolean }
   | { op: 'resolve'; task: TurnKey; note: string }
   | { op: 'forget'; name: string; session: string }
+  | { op: 'sessions.list'; name: string }
+  | { op: 'sessions.read'; name: string; session: string }
+  | { op: 'sessions.stop'; name: string; session: string }
+  | { op: 'sessions.interject'; name: string; session: string; text: string }
 type Response<T extends Control> = T extends { op: 'mailbox' }
   ? Awaited<ReturnType<Runtime['channels']['mailbox']>>
   : T extends ChannelSync
@@ -37,7 +41,15 @@ type Response<T extends Control> = T extends { op: 'mailbox' }
           ? ReturnType<Runtime['recent']>
           : T extends { op: 'ping' }
             ? string
-            : boolean
+            : T extends { op: 'sessions.list' }
+              ? ReturnType<Runtime['sessions']['list']>
+              : T extends { op: 'sessions.read' }
+                ? ReturnType<Runtime['sessions']['read']>
+                : T extends { op: 'sessions.stop' }
+                  ? boolean
+                  : T extends { op: 'sessions.interject' }
+                    ? ReturnType<Runtime['sessions']['interject']>
+                    : boolean
 const protocol = 'being/1'
 const MAX_FRAME = 2 ** 24
 function path(home: string) {
@@ -81,6 +93,14 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
     case 'forget':
       rt.forget(c.name, c.session)
       return true
+    case 'sessions.list':
+      return rt.sessions.list(c.name)
+    case 'sessions.read':
+      return rt.sessions.read(c.name, c.session)
+    case 'sessions.stop':
+      return rt.sessions.stop(c.name, c.session)
+    case 'sessions.interject':
+      return rt.sessions.interject(c.name, c.session, c.text)
     default:
       throw Error('BAD_REQUEST')
   }
@@ -202,6 +222,13 @@ export function runtimeClient(home: string) {
   return {
     call,
     follow,
+    sessions: {
+      list: (name: string) => call({ op: 'sessions.list', name }),
+      read: (name: string, session: string) => call({ op: 'sessions.read', name, session }),
+      stop: (name: string, session: string) => call({ op: 'sessions.stop', name, session }),
+      interject: (name: string, session: string, text: string) =>
+        call({ op: 'sessions.interject', name, session, text }),
+    },
     async send(
       input: Submission,
       emit: (event: Event) => void,

@@ -17,6 +17,7 @@ import {
   type SocialOptions,
 } from '../../packages/being/src/social.js'
 import { durableTasks } from '../../packages/being/src/tasks.js'
+import { conversationMeta } from '../../packages/being/src/conversations.js'
 import { script } from '../script.js'
 
 const sign = (id: string) => (challenge: string) => id + ':' + challenge
@@ -213,8 +214,8 @@ test('the channel identity decides who is speaking, whatever the message claims'
     metadata: { audience: 'owner' },
   })
   expect(turns.map((t) => [t.audience, t.contact])).toEqual([
-    ['owner', { name: 'BOSS', kind: 'human' }],
-    ['peer', { name: 'EVE', kind: 'agent' }],
+    ['owner', { id: 'boss', name: 'BOSS', kind: 'human' }],
+    ['peer', { id: 'eve', name: 'EVE', kind: 'agent' }],
   ])
   expect(new Set(turns.map((t) => t.session)).size).toBe(2)
   expect(new Set(turns.map((t) => t.event)).size).toBe(2)
@@ -1166,4 +1167,81 @@ test('contact attachments and image parts reach the Being turn', async () => {
     message: { messageId: 'blank', role: 'ROLE_USER', parts: [{ text: '' }] },
   })
   expect(blank.task!.status.state).toBe('TASK_STATE_REJECTED')
+})
+
+
+test('A2A contexts register sessions in the Being index with separate history per context', async () => {
+  const db = new DatabaseSync(':memory:')
+  const scope = { tenant: 'local', owner: 'self', id: 'bob' }
+  const space = JSON.stringify(['local', 'self', 'bob'])
+  const being = openBeing(db, {
+    scope,
+    identity: { name: 'Bob', gender: '', persona: 'reader' },
+    now: () => 42,
+    allowance: { interactive: null },
+  })
+  const net = wire()
+  const model = script('first reply', 'second reply', 'third reply')
+  const social = await openSocial({
+    self: 'bob',
+    contacts: () => [person('alice')],
+    channels: [net.channel('bob')],
+    tasks: durableTasks(db, space, Date.now),
+    now: Date.now,
+    session: (contact, principal, contextId) => {
+      const session = being.sessions.a2a(principal, contextId, contact.access)
+      being.sessions.ensure(session, conversationMeta('Bob', contact))
+      return session
+    },
+    respond: (turn, access, signal) => being.send(turn, model.provider, signal, access),
+    sign: sign('bob'),
+    verify,
+  })
+  try {
+    const alice = net.client('alice', 'bob')
+    const send = (messageId: string, contextId: string, text: string) =>
+      alice.send({
+        message: {
+          messageId,
+          role: 'ROLE_USER',
+          contextId,
+          parts: [{ text }],
+        },
+      })
+    expect((await send('m1', 'ctx-a', 'hello a')).task!.status.state).toBe('TASK_STATE_COMPLETED')
+    expect((await send('m2', 'ctx-a', 'again a')).task!.status.state).toBe('TASK_STATE_COMPLETED')
+    expect((await send('m3', 'ctx-b', 'hello b')).task!.status.state).toBe('TASK_STATE_COMPLETED')
+    model.verify()
+    const sessionA = being.sessions.a2a('alice', 'ctx-a')
+    const sessionB = being.sessions.a2a('alice', 'ctx-b')
+    expect(sessionA).not.toBe(sessionB)
+    expect(being.sessions.list().map((item) => item.id).sort()).toEqual(
+      [sessionA, sessionB].sort(),
+    )
+    expect(being.sessions.list().every((item) => item.kind === 'a2a' && item.title === 'ALICE')).toBe(
+      true,
+    )
+    expect(being.sessions.read(sessionA).map((message) => message.text)).toEqual([
+      'hello a',
+      'first reply',
+      'again a',
+      'second reply',
+    ])
+    expect(being.sessions.read(sessionB).map((message) => message.text)).toEqual([
+      'hello b',
+      'third reply',
+    ])
+    expect(model.inputs[1]!.previous!.length).toBeGreaterThan(0)
+    expect(model.inputs[2]!.previous!.length).toBe(0)
+    const injected = being.sessions.interject(sessionA, 'owner note')
+    expect(being.sessions.read(sessionA)).toContainEqual(injected)
+    expect(being.sessions.list().find((item) => item.id === sessionA)!.participants).toEqual([
+      { kind: 'agent', id: 'Bob', name: 'Bob', principalId: 'owner' },
+      { kind: 'agent', id: 'alice', name: 'ALICE', principalId: 'alice' },
+      { kind: 'human', id: 'owner', name: 'Owner', principalId: 'owner' },
+    ])
+  } finally {
+    await social.close()
+    db.close()
+  }
 })

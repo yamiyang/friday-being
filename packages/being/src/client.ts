@@ -7,6 +7,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 import type { BodyAccess, Display } from './index.js'
 import { durableTasks } from './tasks.js'
+import { text } from './store.js'
+import {
+  openSessions,
+  conversationMeta,
+  type SessionSummary,
+  type SessionMessage,
+} from './conversations.js'
 import {
   parseConsent,
   explainFailure,
@@ -33,6 +40,16 @@ export type {
   PlanSelection,
 } from './plan.js'
 export type { Authorization, Channel, ChannelPort, Person } from './social.js'
+export type {
+  Actor,
+  ActorKind,
+  SessionKind,
+  SessionStatus,
+  SessionMember,
+  SessionSchedule,
+  SessionSummary,
+  SessionMessage,
+} from './conversations.js'
 export { webChannel, type WebChannel, type WebOptions, type WebPeer } from './web.js'
 export { parseConsent, type Consent } from '@kinyo/harness'
 
@@ -141,6 +158,21 @@ export function openLibrary(
   return {
     list,
     describe,
+    sessions: (name: string) => {
+      const id = text(name)
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='beings'").get())
+        return {
+          list: () => [] as SessionSummary[],
+          read: (): SessionMessage[] => {
+            throw Error('NOT_FOUND')
+          },
+          stop: () => false,
+          interject: (): SessionMessage => {
+            throw Error('NOT_FOUND')
+          },
+        }
+      return openSessions(db, JSON.stringify(['local', 'self', id]), Date.now)
+    },
     // The owner's Agent interface, passed through unchanged.
     bodies: { list: bodies.list, inspect: bodies.inspect, transfer: bodies.transfer },
     open: (
@@ -357,6 +389,14 @@ function connectBeing(
       opened = await openSocial({
         ...options,
         guardian: owner,
+        session: (contact, principal, contextId) => {
+          const session = person.sessions.a2a(principal, contextId, contact.access)
+          person.sessions.ensure(
+            session,
+            conversationMeta(person.profile().name, contact.owner ? undefined : contact),
+          )
+          return session
+        },
         tasks: durableTasks(db, space, Date.now),
         now: Date.now,
         respond: (turn, access, signal) =>
@@ -574,6 +614,7 @@ function connectBeing(
     approve,
     connect,
     send,
+    sessions: person.sessions,
     inspect,
     composerState,
     tick: person.tick,
