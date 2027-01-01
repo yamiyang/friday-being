@@ -35,6 +35,7 @@ import { psychology, selfObservation } from './psyche.js'
 export type { Psyche, Rating, Strategy, Controls } from './psyche.js'
 import { memory, type View } from './memory.js'
 import { transcripts } from './transcript.js'
+import { sessionHistory, sessionTools } from './sessions.js'
 export type { Identity, Observation, Note, OwnerScope, Allowance, View }
 
 export interface Options {
@@ -132,6 +133,7 @@ export function openBeing(
   const dream = dreaming(db, store.key)
   const graph = memory(store, teamNotes, dream.edges)
   const windows = transcripts(db, store.key)
+  const history = sessionHistory(db, store.key, now)
   type Preparation = { session: string; abort: AbortController; promise: Promise<void> }
   const preparations = new Map<number, Preparation>()
   const retryAfter = new Map<number, number>()
@@ -297,7 +299,7 @@ export function openBeing(
     const grants = peer ? [] : ['memory.read']
     for (const { tools } of access?.tools ?? []) grants.push(...tools.map((tool) => tool.name))
     if (learn) grants.push('memory.remember')
-    if (internal) grants.push('introspect')
+    if (internal) grants.push('introspect', ...sessionTools)
     let observed = 0
     let visible: ReturnType<typeof graph.directory>
     const plugin: Plugin = {
@@ -390,6 +392,13 @@ export function openBeing(
                   : []),
               ],
             },
+            ...(internal
+              ? [
+                  history.provider(() => {
+                    if (stale()) throw Error('STALE_VIEW')
+                  }),
+                ]
+              : []),
           ],
         }
       },
@@ -424,7 +433,7 @@ export function openBeing(
         if (info.size > info.room * PREPARE_AT) schedulePreparation(window, session, provider, info)
       },
       provider,
-      archive: window ? windows.archive(window) : undefined,
+      archive: window ? history.archive(window, windows.archive(window), contact) : undefined,
       plugins: [plugin],
       toolProviders: access?.tools,
       grants,

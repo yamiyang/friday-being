@@ -1,3 +1,4 @@
+import { sessionTools } from './sessions.js'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   bodyTransfers,
@@ -80,6 +81,12 @@ export function openPersonal(
       const grant = body?.grant(session)
       return grant && { grant, review }
     },
-    tools: () => [...(body?.capabilities() ?? []), 'memory.read', 'memory.remember', 'introspect'],
+    tools: () => [
+      ...(body?.capabilities() ?? []),
+      'memory.read',
+      'memory.remember',
+      'introspect',
+      ...sessionTools,
+    ],
   }
 }

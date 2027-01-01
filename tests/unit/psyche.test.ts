@@ -47,7 +47,12 @@ test('an interrupted request changes evidence selection without a second inferen
   expect(a.decision('two')!.strategy).toBe('verify')
   expect(input.system).not.toMatch(/frustration|verify|Psyche|strategy/i)
   expect(input.system).not.toContain('private payload')
-  expect(input.definitions.map((t) => t.name)).toEqual(['memory.read', 'introspect'])
+  expect(input.definitions.map((t) => t.name)).toEqual([
+    'memory.read',
+    'introspect',
+    'session.list',
+    'session.read',
+  ])
   a.grantTeam(true)
   await a.send({ ...turn, event: 'three', audience: 'team' }, m.provider)
   expect(m.inputs[1]!.system).not.toContain('Psyche')

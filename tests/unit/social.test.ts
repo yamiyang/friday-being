@@ -169,6 +169,34 @@ test('two Beings talk through their own tools and each keeps its private memory'
   expect(heard!.user).toBe('lunch?')
   expect(heard!.context).toContain('ALICE')
   expect(heard!.tools).not.toContain('contact.send')
+  const inbox = script(
+    () => ({ kind: 'tool', action: { name: 'session.list', args: { cursor: '' } } }),
+    (input) => {
+      const { sessions } = JSON.parse(input.history[0]!.result)
+      expect(sessions).toEqual([
+        expect.objectContaining({ audience: 'peer', contact: { name: 'ALICE', kind: 'agent' } }),
+      ])
+      return {
+        kind: 'tool',
+        action: { name: 'session.read', args: { ref: sessions[0].ref, before: '' } },
+      }
+    },
+    (input) => {
+      const { messages } = JSON.parse(input.history[1]!.result)
+      expect(messages).toEqual([
+        { role: 'user', text: 'lunch?', at: 1 },
+        { role: 'assistant', text: 'noon works', at: 1 },
+      ])
+      return { kind: 'text', text: 'ALICE asked about lunch' }
+    },
+  )
+  expect(
+    await bob.send(
+      { audience: 'owner', session: 'desk', user: 'Who messaged you?', event: 'inbox' },
+      inbox.provider,
+    ),
+  ).toMatchObject({ status: 'completed', output: 'ALICE asked about lunch' })
+  inbox.verify()
   asking.verify()
   answering.verify()
 })

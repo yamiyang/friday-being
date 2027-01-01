@@ -41,6 +41,12 @@ A client can show everything without knowing tool names, limits or error codes.
 
 A failed `send` returns `{ type: 'error', code, text, retry }`. Show `text` unchanged. It explains the cause and warns if an action may have run. Offer to send the message again only if `retry` is true. `code` is for logs and storage. `explainError(code, request)` returns the text for a stored code, or undefined for a code from elsewhere.
 
+## Session history
+
+In an owner conversation, a Being can use `session.list` to find its saved conversations, including inbound contact conversations, and `session.read` to look up their message text by reference. These read-only tools use the Being's own SQLite transcript and work through the CLI and Chat. Team and external contacts cannot invoke them.
+
+The session list is ordered by latest recorded activity. Both tools paginate, with the newest messages returned first by page and in chronological order within each page. Older transcripts remain readable after an upgrade, with null timestamps and contact labels where those details were never recorded. Long messages can appear as marked excerpts. Tool arguments, tool output and compaction summaries are outside the dialogue these tools return.
+
 ## Long conversations
 
 Each session and audience has its own stored conversation. Friday Harness [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests and decides when the record must go.

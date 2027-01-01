@@ -37,7 +37,12 @@ test('the acting model sees the identity and index, requests evidence through Fr
   expect(first!.system).not.toContain(note.detail)
   expect(first!.context).not.toContain(note.detail)
   expect(directory(first!)[0]).toMatchObject({ label: 'receipt', status: 'uncertain' })
-  expect(first!.definitions.map((t) => t.name)).toEqual(['memory.read', 'introspect'])
+  expect(first!.definitions.map((t) => t.name)).toEqual([
+    'memory.read',
+    'introspect',
+    'session.list',
+    'session.read',
+  ])
   expect(last!.history[0]?.result).toContain(note.detail)
   expect(a.balance().interactive).toBe(992)
   await expect(a.send(turn, m.provider)).rejects.toThrow('DUPLICATE_EVENT')

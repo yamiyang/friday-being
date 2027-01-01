@@ -434,7 +434,13 @@ test('an ended lease removes the workspace and keeps the conversation', async ()
     home,
     JSON.stringify({ version: 1, being: 'River', relationship: 'borrowed', expiresAt: 1 }),
   )
-  expect(p.tools).toEqual(['memory.read', 'memory.remember', 'introspect'])
+  expect(p.tools).toEqual([
+    'memory.read',
+    'memory.remember',
+    'introspect',
+    'session.list',
+    'session.read',
+  ])
   expect(await p.send('one', 'still there?', vi.fn(), signal)).toMatchObject({ type: 'done' })
   const names = transport.mock.calls.map(([, i]) =>
     JSON.parse(String(i!.body)).tools.map((t: any) => t.function.name),
@@ -534,7 +540,13 @@ test('opening without a body offers no workspace tools and records no transfer',
   clean.push(() => db.close())
   const bodies = personalBodies(home, {}, home, Date.now)
   const person = openPersonal(db, identity, {}, bodies, Date.now, undefined, '--no-body')
-  expect(person.tools()).toEqual(['memory.read', 'memory.remember', 'introspect'])
+  expect(person.tools()).toEqual([
+    'memory.read',
+    'memory.remember',
+    'introspect',
+    'session.list',
+    'session.read',
+  ])
   expect(person.lent()).toBeUndefined()
   expect(existsSync(join(home, '.friday'))).toBe(false)
 })
@@ -562,7 +574,7 @@ const isSummary = (init?: RequestInit) => String(init!.body).includes('Write a h
 test('a long run of real tool results finishes, condensing history without showing the summary', async () => {
   const { home, library, connect, transport } = fixture({
     FRIDAY_BEING_CRITIC_TOKENS: '0',
-    FRIDAY_BEING_CONTEXT: '24576',
+    FRIDAY_BEING_CONTEXT: '25576',
   })
   connect()
   library.bodies.transfer('River', 'private')

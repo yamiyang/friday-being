@@ -143,7 +143,7 @@ test('closing drains a summary in flight and charges the attempted call', async 
 test('ending a session before preparation starts makes no summary call', async () => {
   const { db, first } = await seeded()
   const m = model()
-  const person = openBeing(db, options)
+  const person = openBeing(db, { ...options, context: 12500 })
   // Turn eight only crosses the watermark after finishing, so nothing was requested yet.
   await send(person, m.provider, 8)
   await person.drain()
