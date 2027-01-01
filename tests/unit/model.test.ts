@@ -136,17 +136,34 @@ test('the CLI profile resolves its key from the environment or a pinned Keychain
       stream: true,
       tokenParameter: 'max_tokens',
       timeoutMs: 1234,
+      vision: true,
     },
   })
   const env = { CUSTOM_KEY: apiKey, FRIDAY_API_KEY: 'other' }
   expect(resolveModel(dir, env, null)).toEqual({
-    config: { baseURL, model, apiKey, stream: true, tokenParameter: 'max_tokens', timeoutMs: 1234 },
+    config: {
+      baseURL,
+      model,
+      apiKey,
+      stream: true,
+      tokenParameter: 'max_tokens',
+      timeoutMs: 1234,
+      vision: true,
+    },
   })
   // The legacy Chat pin is honored only when it matches the destination.
   save(join(dir, '.friday-chat', 'agent-keychain.json'), { ...pin, apiKeyEnv: 'CUSTOM_KEY' })
   const lookup = vi.fn(() => apiKey)
   expect(resolveModel(dir, {}, lookup)).toEqual({
-    config: { baseURL, model, apiKey, stream: true, tokenParameter: 'max_tokens', timeoutMs: 1234 },
+    config: {
+      baseURL,
+      model,
+      apiKey,
+      stream: true,
+      tokenParameter: 'max_tokens',
+      timeoutMs: 1234,
+      vision: true,
+    },
   })
   expect(lookup).toHaveBeenCalledExactlyOnceWith(pin.service, pin.account)
   expect(resolveModel(dir, {}, null)).toEqual({ error: 'MISSING_KEY' })
