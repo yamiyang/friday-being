@@ -113,9 +113,28 @@ export function transcripts(db: DatabaseSync, space: string) {
     }
     for (const [id, item] of cached) if (item.session === session) cached.delete(id)
   }
+  function noteUsage(window: number, size: number, room: number) {
+    db.prepare(
+      `INSERT INTO history_usage_v1(window,used,room)
+       SELECT id,?,? FROM window_v1 WHERE id=?
+       ON CONFLICT(window) DO UPDATE SET used=excluded.used,room=excluded.room
+       WHERE used<>excluded.used OR room<>excluded.room`,
+    ).run(size, room, window)
+  }
+  function contextUsage(session: string) {
+    const row = db
+      .prepare(
+        `SELECT used,room FROM history_usage_v1 JOIN window_v1 ON window_v1.id=history_usage_v1.window
+       WHERE space=? AND session=? AND audience='owner'`,
+      )
+      .get(space, session)
+    return row && { used: Number(row.used), limit: Number(row.room) }
+  }
   return {
     open,
     archive,
+    noteUsage,
+    contextUsage,
     discard,
     close(session: string) {
       discard(session)

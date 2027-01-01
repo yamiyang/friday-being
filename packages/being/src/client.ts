@@ -227,6 +227,12 @@ function connectBeing(
       links,
     }
   }
+  function composerState(session?: string) {
+    return {
+      effort: person.psyche(domain).reasoningEffort,
+      context: session === undefined ? undefined : person.contextUsage(session),
+    }
+  }
   let current: string | undefined
   let pending: { session: string; id: string; finish: (allow: boolean) => void } | undefined
   function approve(session: string, id: string, allow: boolean) {
@@ -451,6 +457,7 @@ function connectBeing(
     connect,
     send,
     inspect,
+    composerState,
     tick: person.tick,
     endSession: person.endSession,
     drain: async () => {

@@ -98,6 +98,7 @@ export function initialize(
       db.exec('PRAGMA user_version=4')
     })
   db.exec(`CREATE TABLE IF NOT EXISTS window_v1(id INTEGER PRIMARY KEY AUTOINCREMENT,space TEXT,session TEXT,audience TEXT,view TEXT,UNIQUE(space,session,audience)) STRICT;
+ CREATE TABLE IF NOT EXISTS history_usage_v1(window INTEGER PRIMARY KEY,used INTEGER NOT NULL,room INTEGER NOT NULL,FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;
  CREATE TABLE IF NOT EXISTS message_v1(window INTEGER,id INTEGER,turn INTEGER,role TEXT,tool TEXT,content TEXT,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;
  CREATE TABLE IF NOT EXISTS block_v1(window INTEGER,id INTEGER,level INTEGER,first INTEGER,last INTEGER,sources TEXT,tools TEXT,content TEXT,retired INTEGER DEFAULT 0,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;`)
   db.prepare('INSERT OR IGNORE INTO beings(space,name,gender,persona) VALUES(?,?,?,?)').run(

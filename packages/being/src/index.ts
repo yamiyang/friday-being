@@ -420,6 +420,7 @@ export function openBeing(
       },
       onHistory(info) {
         historyUsage = info
+        if (window && audience === 'owner') windows.noteUsage(window, info.size, info.room)
         if (info.size > info.room * PREPARE_AT) schedulePreparation(window, session, provider, info)
       },
       provider,
@@ -547,6 +548,8 @@ export function openBeing(
       life.sleep(consolidate)
     },
     profile: store.profile,
+    /** Fitted history of the last model request, in UTF-16 units. */
+    contextUsage: windows.contextUsage,
     grantTeam: (enabled: boolean) => {
       cancelPreparations()
       windows.discard()

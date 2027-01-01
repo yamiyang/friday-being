@@ -70,6 +70,28 @@ test('each conversation continues after a restart, separately from the others', 
   }
 })
 
+test('reports the latest fitted history usage for the owner and expires it with the window', async () => {
+  const db = new DatabaseSync(':memory:')
+  const person = openBeing(db, options)
+  const model = script('first', 'second', 'team')
+  expect(person.contextUsage('s')).toBeUndefined()
+  await person.send({ ...turn, event: 'first' }, model.provider)
+  const first = person.contextUsage('s')!
+  expect(first.used).toBeLessThanOrEqual(first.limit)
+  expect(first.limit).toBeGreaterThan(0)
+  await person.send({ ...turn, event: 'second' }, model.provider)
+  const next = openBeing(db, options).contextUsage('s')!
+  expect(next.used).toBeGreaterThan(first.used)
+  person.grantTeam(true)
+  await person.send({ ...turn, audience: 'team', event: 'team' }, model.provider)
+  expect(person.contextUsage('s')).toBeUndefined()
+  expect(person.contextUsage('other')).toBeUndefined()
+  person.endSession('s')
+  expect(rows(db, 'history_usage_v1')).toBe(0)
+  model.verify()
+  db.close()
+})
+
 test('a new fact keeps every conversation, while a retraction erases them all at once', async () => {
   const db = new DatabaseSync(':memory:')
   const person = openBeing(db, options)
