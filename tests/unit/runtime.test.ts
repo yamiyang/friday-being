@@ -277,7 +277,7 @@ test('commands reject incompatible versions and malformed requests without discl
   try {
     expect(await raw('{}')).toContain('INCOMPATIBLE_RUNTIME')
     expect(await raw('{"version":"being/1","command":{"op":"invalid"}}')).toContain('BAD_REQUEST')
-    expect(await raw('x'.repeat(2 ** 21 + 1)).catch(() => '')).toBe('')
+    expect(await raw('x'.repeat(2 ** 24 + 1)).catch(() => '')).toBe('')
   } finally {
     await rt.close()
   }
@@ -984,4 +984,26 @@ test('a plan-only submission from the local runtime uses the Being account witho
   } finally {
     await rt.close()
   }
+})
+
+test('submissions carry attachments to the model and reject changes to the same turn', async () => {
+  const { open, input, transport } = setup()
+  const rt = open()
+  const image = { mime: 'image/png' as const, data: 'aGVsbG8=' }
+  transport.mockResolvedValueOnce(answer('seen'))
+  await rt.submit({ ...input, attachments: [image] })
+  expect(JSON.parse(String(transport.mock.calls[0]![1]!.body)).messages.at(-1)).toEqual({
+    role: 'user',
+    content: [
+      { type: 'text', text: 'remember me' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } },
+    ],
+  })
+  expect(() =>
+    rt.submit({ ...input, attachments: [{ ...image, data: 'd29ybGQ=' }] }),
+  ).toThrow('CONFLICT')
+  expect(() => rt.submit({ ...input, id: 'bad', attachments: 'x' as never })).toThrow(
+    'INVALID_ATTACHMENT',
+  )
+  await rt.close()
 })

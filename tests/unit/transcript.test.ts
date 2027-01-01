@@ -300,3 +300,26 @@ test('a transcript rejects summary commits with retired sources or overlapping l
   expect(() => commit(2, 1, 2, [merged])).toThrow('STALE_WINDOW')
   db.close()
 })
+
+test('attachments reach the model and stay in the archive until the session ends', async () => {
+  const db = new DatabaseSync(':memory:')
+  const person = openBeing(db, options)
+  const image = { mime: 'image/png' as const, data: 'aGVsbG8=' }
+  const m = talker((_, step) => ({ kind: 'text', text: 'seen ' + step }))
+  await person.send({ ...turn, event: 'img', attachments: [image] }, m.provider)
+  expect(m.inputs[0]!.images).toEqual([image])
+  expect(rows(db, 'message_images_v1')).toBe(1)
+  await person.send({ ...turn, event: 'next' }, m.provider)
+  expect(m.inputs[1]!.previous).toEqual([
+    { user: 'hello', assistant: 'seen 1', images: [image] },
+  ])
+  await expect(
+    person.send(
+      { ...turn, event: 'bad', attachments: [{ mime: 'image/png', data: '!' }] as never },
+      m.provider,
+    ),
+  ).rejects.toThrow('INVALID_ATTACHMENT')
+  person.endSession('s')
+  expect(rows(db, 'message_images_v1')).toBe(0)
+  db.close()
+})

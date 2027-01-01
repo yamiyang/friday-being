@@ -39,6 +39,7 @@ type Response<T extends Control> = T extends { op: 'mailbox' }
             ? string
             : boolean
 const protocol = 'being/1'
+const MAX_FRAME = 2 ** 24
 function path(home: string) {
   const file = join(privateRoot(home), 'r.sock')
   if (Buffer.byteLength(file) > 102) throw Error('SOCKET_PATH_TOO_LONG')
@@ -102,7 +103,7 @@ export function listener(open: typeof openRuntime) {
         .on('error', () => socket.destroy())
         .on('data', (chunk) => {
           data += chunk
-          if (data.length > 2 ** 21) socket.destroy()
+          if (data.length > MAX_FRAME) socket.destroy()
         })
         .once('end', async () => {
           try {

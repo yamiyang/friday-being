@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
@@ -8,6 +8,7 @@ import {
   openAICompatible,
   type CompatibleOptions,
   type ModelProvider,
+  type ImageAttachment,
 } from '@kinyo/harness'
 import type { runtimeClient } from './client.js'
 import { openLocalPlans } from './plan.js'
@@ -27,7 +28,7 @@ interface Host {
   transport?: CompatibleOptions['transport']
 }
 const help =
-  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | serve | shutdown | channels-status | enroll | unenroll | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | plan list|login|models|use|clear|disconnect | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
+  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] [--image PATH] "message" | serve | shutdown | channels-status | enroll | unenroll | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | plan list|login|models|use|clear|disconnect | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
 // A shell-independent credential reference must be bound to the saved destination.
 function fromKeychain(home: string, lookup: Host['keychain'], baseURL: string, apiKeyEnv: string) {
   const file = join(home, '.friday', 'being', 'keychain.json')
@@ -56,7 +57,7 @@ function connect({ home, env, transport, keychain }: Host) {
         baseURL: env.FRIDAY_BASE_URL,
         apiKeyEnv: 'FRIDAY_API_KEY',
       }
-  const { type, baseURL, model, apiKeyEnv, stream, timeoutMs, tokenParameter } = profile
+  const { type, baseURL, model, apiKeyEnv, stream, timeoutMs, tokenParameter, vision } = profile
   if (
     type !== 'openai-compatible' ||
     !baseURL ||
@@ -76,6 +77,7 @@ function connect({ home, env, transport, keychain }: Host) {
     stream,
     tokenParameter,
     timeoutMs,
+    vision,
     allowTextStop: true,
   }
   const upstream = openAICompatible({ ...shared, retryRejected: true })
@@ -93,13 +95,51 @@ function connect({ home, env, transport, keychain }: Host) {
   return { config: shared, provider, reviewer, failure: () => failure }
 }
 
+const mimeByExt: Record<string, ImageAttachment['mime']> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+}
+function readAttachments(files: readonly string[]): ImageAttachment[] | undefined {
+  if (!files.length) return undefined
+  return files.map((file) => {
+    const mime = mimeByExt[extname(file).toLowerCase()]
+    if (!mime) throw Error('INVALID_ATTACHMENT')
+    let data: string
+    try {
+      data = readFileSync(file).toString('base64')
+    } catch {
+      throw Error('INVALID_ATTACHMENT')
+    }
+    if (!data) throw Error('INVALID_ATTACHMENT')
+    return { mime, data }
+  })
+}
 export async function main(argv: string[], host: Host): Promise<number> {
   const flags = new Set(['--no-body', '--trust'])
   if (flags.has(argv[0]!)) argv = ['chat', ...argv]
   const mode =
     (argv[0] === 'chat' || argv[0] === 'run') && flags.has(argv[1]!) ? argv[1] : undefined
   if (mode) argv = [argv[0]!, ...argv.slice(2)]
-  const [command = 'chat', arg, value] = argv
+  const [command = 'chat', ...rest] = argv
+  const files: string[] = []
+  if (command === 'run') {
+    const args: string[] = []
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--image') {
+        const file = rest[++i]
+        if (!file) {
+          host.output.write(help)
+          return 2
+        }
+        files.push(file)
+      } else args.push(rest[i]!)
+    }
+    argv = [command, ...args]
+  }
+  const arg = argv[1]
+  const value = argv[2]
   const print = (message: string) => host.output.write(message + '\n')
   if (command === '--help') {
     host.output.write(help)
@@ -331,9 +371,10 @@ export async function main(argv: string[], host: Host): Promise<number> {
         describe()
       }
     }
-    async function send(user: string) {
+    async function send(user: string, attached: readonly string[] = []) {
       last = undefined
       const event = host.uuid()
+      const attachments = readAttachments(attached)
       if (host.runtime) {
         error = 'Unable to reach the shared Being. Check friday-being turns before sending again.'
         const client = await host.runtime()
@@ -346,6 +387,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
             cwd: host.cwd,
             model: model?.config,
             message: user,
+            ...(attachments?.length ? { attachments } : {}),
             ...workspaceRestrictions(host.env, mode),
           },
           (e) => {
@@ -366,7 +408,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
         return 0
       }
       const result = await person.send(
-        { ...view, event, domain, user },
+        { ...view, event, domain, user, ...(attachments?.length ? { attachments } : {}) },
         plans!.provider(name) ?? model!.provider,
         undefined,
         person.access(view.session, review),
@@ -440,7 +482,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       })
     }
     try {
-      if (command === 'run') return await send(arg!)
+      if (command === 'run') return await send(arg!, files)
       const lent = person.lent()
       const trusted = mode === '--trust' ? ' · FULL TRUST' : ''
       for (const { name: body, policy, type } of lent ?? []) {
@@ -515,6 +557,8 @@ export async function main(argv: string[], host: Host): Promise<number> {
     if (e instanceof Error && e.message === 'KEYCHAIN_UNAVAILABLE')
       error =
         'Unable to read the configured macOS Keychain entry. Check that your login keychain is unlocked.'
+    if (e instanceof Error && e.message === 'INVALID_ATTACHMENT')
+      error = 'Attach readable PNG, JPEG or WebP image files with --image PATH.'
     print(
       e instanceof Error && e.message === 'MISSING_KEY'
         ? 'Set the API key environment variable named by apiKeyEnv (default FRIDAY_API_KEY).'
