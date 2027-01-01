@@ -8,7 +8,11 @@ const faults = [
   ['psyche', 'execute: () => introspect(read())', 'execute: () => JSON.stringify(read())'],
   ['hosted', 'state = snapshot(host)', 'state = snapshot(transient())'],
   ['hosted', 'const count = 24', 'const count = 6'],
-  ['index', "if (internal) grants.push('introspect')", ''],
+  [
+    'index',
+    "if (internal) grants.push('introspect', ...sessionTools)",
+    'if (internal) grants.push(...sessionTools)',
+  ],
   ['psyche', "return 'low'", "return 'medium'"],
   ['memory', "if (strategy === 'verify')", 'if (true)'],
   ['memory', 'entry.status !== note.status', 'true'],
