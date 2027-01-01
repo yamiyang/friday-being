@@ -1132,3 +1132,38 @@ test('the direct-send policy only applies to an encrypted agent recipient', asyn
     await social.close()
   }
 })
+
+test('contact attachments and image parts reach the Being turn', async () => {
+  const net = wire()
+  const { turns } = await open(net, 'me', [person('bob')])
+  const bob = net.client('bob', 'me')
+  const image = {
+    type: 'x-image' as const,
+    id: 'i',
+    key: 'k',
+    iv: 'v',
+    mime: 'image/webp' as const,
+    width: 640,
+    height: 480,
+  }
+  const attachments = [{ mime: 'image/webp' as const, data: 'aGVsbG8=' }]
+  const sent = await bob.send({
+    message: {
+      messageId: 'img',
+      role: 'ROLE_USER',
+      parts: [{ text: '[图片]' }, image],
+      attachments,
+    },
+  })
+  expect(sent.task!.status.state).toBe('TASK_STATE_COMPLETED')
+  expect(turns[0]).toMatchObject({ user: '[图片]', attachments })
+  const empty = await bob.send({
+    message: { messageId: 'empty', role: 'ROLE_USER', parts: [{ text: '' }], attachments },
+  })
+  expect(empty.task!.status.state).toBe('TASK_STATE_COMPLETED')
+  expect(turns[1]!.user).toBe('[图片]')
+  const blank = await bob.send({
+    message: { messageId: 'blank', role: 'ROLE_USER', parts: [{ text: '' }] },
+  })
+  expect(blank.task!.status.state).toBe('TASK_STATE_REJECTED')
+})
