@@ -44,6 +44,7 @@ function validateProfile(value: unknown): ModelProfile {
   } catch {
     throw invalid()
   }
+  if (model.includes(apiKey) || baseURL.includes(apiKey)) throw invalid()
   return { baseURL, model, apiKey }
 }
 

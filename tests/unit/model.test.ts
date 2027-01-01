@@ -288,6 +288,12 @@ test('non-object profiles and inputs are rejected', () => {
   }
   for (const input of [null, 'text', []])
     expect(() => saveModelProfile(dir, input as never)).toThrow('INVALID_MODEL')
+  expect(() =>
+    saveModelProfile(dir, { baseURL, model: 'prefix-' + apiKey, apiKey }),
+  ).toThrow('INVALID_MODEL')
+  expect(() => saveModelProfile(dir, { baseURL: baseURL + '/' + apiKey, model, apiKey })).toThrow(
+    'INVALID_MODEL',
+  )
   expect(() => saveModelProfile(dir, { baseURL, model, apiKey: 7 as never })).toThrow(
     'INVALID_MODEL',
   )

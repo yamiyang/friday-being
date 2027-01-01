@@ -336,8 +336,7 @@ function connectBeing(
     ownerTools,
     ...options
   }: ConnectOptions): Promise<Connection> {
-    const guestProvider = configured()
-    if (!guestProvider) throw Error('MISSING_PROVIDER')
+    if (!configured()) throw Error('MISSING_PROVIDER')
     if (disconnect) throw Error('CONNECTED')
     // The speaker is not the owner here, so Bodies come from a stricter set of grants.
     const signers = new Map<string, string | undefined>()
@@ -366,12 +365,9 @@ function connectBeing(
             try {
               if (turn.audience === 'owner' && ownerTools)
                 access = { ...access, tools: [...access.tools!, ...ownerTools()] }
-              const result = await person.send(
-                { ...turn, domain },
-                guestProvider,
-                signal,
-                access,
-              )
+              const provider = configured()
+              if (!provider) throw Error('MISSING_PROVIDER')
+              const result = await person.send({ ...turn, domain }, provider, signal, access)
               if (result.status === 'unsettled') person.hold(result.event)
               return result
             } finally {
