@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@kinyo/harness':
-        specifier: file:vendor/kinyo-harness-3.3.0-alpha.10.tgz
-        version: file:vendor/kinyo-harness-3.3.0-alpha.10.tgz
+        specifier: file:vendor/kinyo-harness-3.3.0-alpha.11.tgz
+        version: file:vendor/kinyo-harness-3.3.0-alpha.11.tgz
     devDependencies:
       '@types/node':
         specifier: 22.18.0
@@ -64,9 +64,9 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kinyo/harness@file:vendor/kinyo-harness-3.3.0-alpha.10.tgz':
-    resolution: {integrity: sha512-duCTRYdeU9xoSpircGJdPnW2Xm1qA0EPASZ9FrstJrLPxbCHMSw5Aecd1bzX01aZtYonOmsNQej87dZI+XauEg==, tarball: file:vendor/kinyo-harness-3.3.0-alpha.10.tgz}
-    version: 3.3.0-alpha.10
+  '@kinyo/harness@file:vendor/kinyo-harness-3.3.0-alpha.11.tgz':
+    resolution: {integrity: sha512-44y64EgloaMyhM1BSZs/6SbHV8m2xicP/u7g/l3iZhIKijdv2q3tCgr8qT61LFLzk6TELUSpq/I5JPmeH+BZPA==, tarball: file:vendor/kinyo-harness-3.3.0-alpha.11.tgz}
+    version: 3.3.0-alpha.11
     engines: {node: '>=22.18'}
     hasBin: true
 
@@ -530,7 +530,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kinyo/harness@file:vendor/kinyo-harness-3.3.0-alpha.10.tgz': {}
+  '@kinyo/harness@file:vendor/kinyo-harness-3.3.0-alpha.11.tgz': {}
 
   '@oxc-project/types@0.164.0': {}
 

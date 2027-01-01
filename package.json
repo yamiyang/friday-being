@@ -28,7 +28,7 @@
     "test:release": "node --experimental-test-coverage --test-coverage-include=scripts/release.mjs --test-coverage-include=scripts/pack-pair.mjs --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test tests/release.mjs"
   },
   "dependencies": {
-    "@kinyo/harness": "file:vendor/kinyo-harness-3.3.0-alpha.10.tgz"
+    "@kinyo/harness": "file:vendor/kinyo-harness-3.3.0-alpha.11.tgz"
   },
   "devDependencies": {
     "vitest": "5.1.2",

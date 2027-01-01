@@ -98,29 +98,41 @@ test('an impression is fixed for the turn, isolated by individual and cannot nam
 test('a forged team or maintenance call and extra arguments cannot read a private impression', async () => {
   const { db, a } = fixture()
   a.grantTeam(true)
+  const invalid = () => ({
+    kind: 'tool' as const,
+    action: { name: 'introspect', args: { id: 'other' } },
+  })
   const m = script(
     look,
+    invalid,
+    'team answer',
     look,
-    () => ({
-      kind: 'tool',
-      action: { name: 'introspect', args: { id: 'other' } },
-    }),
+    invalid,
+    'maintenance answer',
+    look,
+    invalid,
     'answer',
   )
-  for (const result of [
-    await a.send({ ...turn, audience: 'team' }, m.provider),
-    await a.maintain('maintenance', m.provider),
-  ]) {
-    expect(result).toMatchObject({ status: 'failed', output: 'invalid_tool' })
-  }
+  expect(await a.send({ ...turn, audience: 'team' }, m.provider)).toMatchObject({
+    status: 'completed',
+    output: 'team answer',
+  })
+  expect(await a.maintain('maintenance', m.provider)).toMatchObject({
+    status: 'completed',
+    output: 'maintenance answer',
+  })
   expect(await a.send({ ...turn, event: 'extra' }, m.provider)).toMatchObject({
     status: 'completed',
+    output: 'answer',
   })
-  expect(JSON.parse(m.inputs[3]!.history[0]!.result).error.code).toBe('INVALID_ARGUMENTS')
+  expect(JSON.parse(m.inputs[2]!.history[1]!.result).error.code).toBe('UNKNOWN_TOOL')
+  expect(JSON.parse(m.inputs[5]!.history[1]!.result).error.code).toBe('UNKNOWN_TOOL')
+  expect(JSON.parse(m.inputs[8]!.history[1]!.result).error.code).toBe('INVALID_ARGUMENTS')
   m.verify()
   for (const input of m.inputs.slice(0, 2)) {
     expect(input.tools).toEqual(['memory.read'])
-    expect(JSON.stringify(input)).not.toContain('introspect')
+    expect(input.definitions.map((t) => t.name)).not.toContain('introspect')
+    expect(JSON.stringify(input.history)).not.toContain('Calm')
   }
   db.close()
 })

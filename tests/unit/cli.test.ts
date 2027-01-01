@@ -166,7 +166,9 @@ test('after an interrupted turn the CLI can spend the remaining allowance withou
   const status = JSON.parse((await run(['status'], {})).output)
   expect(status.interactive).toBeNull()
   expect(status.pending).toBeNull()
-  expect(status.held).toEqual([{ event: 'event-2', activity: 'interactive', reserved: 614400 }])
+  expect(status.held).toEqual([
+    { event: 'event-2', activity: 'interactive', reserved: Number.MAX_SAFE_INTEGER },
+  ])
   expect((await run(['run', 'new message'])).output).toContain('ready')
   expect(transport).toHaveBeenCalledTimes(4)
   expect(String(transport.mock.calls[3]![1]!.body)).not.toContain('hello')
@@ -206,7 +208,7 @@ test('low funds halt chat before the request and invalid tool arguments never be
   openBeing(db, {
     scope: { tenant: 'local', owner: 'self', id: 'Friday' },
     identity: { name: 'Friday', gender: '', persona: '' },
-    allowance: { interactive: 2457600 },
+    allowance: { interactive: 1843208 },
     maxOutput: 2048,
     now: () => 42,
   })
@@ -366,7 +368,7 @@ test('only the owner can park a stopped legacy turn by its exact event without m
   expect(JSON.parse(held.output)).toMatchObject({
     interactive: null,
     pending: null,
-    held: [{ event: 'old', reserved: 614400 }],
+    held: [{ event: 'old', reserved: Number.MAX_SAFE_INTEGER }],
   })
   expect(transport).not.toHaveBeenCalled()
   expect((await run(['run', 'next'])).output).toContain('ready')
@@ -773,15 +775,21 @@ test('changing the authorized view during inference stops delivery without retry
   expect(transport).toHaveBeenCalledOnce()
 })
 
-test('chat reports the Being step limit clearly', async () => {
+test('run defaults to unlimited steps and completes past three hundred tool calls', async () => {
   const { run, transport } = session()
   const summary = (init?: RequestInit) => String(init!.body).includes('Write a handover note')
-  transport.mockImplementation(async (_, init) =>
-    Response.json({
+  let calls = 0
+  transport.mockImplementation(async (_, init) => {
+    if (summary(init))
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: 'note' } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      })
+    calls++
+    return Response.json({
       choices: [
-        summary(init)
-          ? { finish_reason: 'stop', message: { content: 'note' } }
-          : {
+        calls <= 305
+          ? {
               finish_reason: 'tool_calls',
               message: {
                 tool_calls: [
@@ -795,15 +803,16 @@ test('chat reports the Being step limit clearly', async () => {
                   },
                 ],
               },
-            },
+            }
+          : { finish_reason: 'stop', message: { content: 'done' } },
       ],
       usage: { prompt_tokens: 1, completion_tokens: 1 },
-    }),
-  )
+    })
+  })
   const result = await run(['run', 'loop'])
-  expect(result.code).toBe(1)
-  expect(result.output).toContain('Step limit reached')
-  expect(transport.mock.calls.filter(([, init]) => !summary(init))).toHaveLength(300)
+  expect(result.code).toBe(0)
+  expect(result.output).toContain('done')
+  expect(calls).toBe(306)
 }, 30000)
 
 function lend(home: string, value: object | string) {

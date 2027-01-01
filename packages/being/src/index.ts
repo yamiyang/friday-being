@@ -85,7 +85,9 @@ export type Outcome =
   | { status: State['status']; output: string; usage: number }
 
 const active = new Set<{ database: DatabaseSync | string; key: string }>()
-export const DEFAULT_STEPS = 300
+/** Pass as `steps` for a turn with no step cap; this is also the default. */
+export const UNLIMITED_STEPS = Number.MAX_SAFE_INTEGER
+export const DEFAULT_STEPS = UNLIMITED_STEPS
 
 // The terms of a loan, without identifiers that change on restart. A conversation continues
 // after a restart, but never into a turn with other or withdrawn access.
@@ -116,16 +118,18 @@ export function openBeing(
     turnTimeoutMs,
   }: Options,
 ) {
+  const unlimited = steps === UNLIMITED_STEPS
   if (
     !Number.isSafeInteger(steps) ||
     steps < 1 ||
     !Number.isSafeInteger(reserve) ||
     reserve < 1 ||
-    !Number.isSafeInteger(reserve * steps) ||
+    (!unlimited && !Number.isSafeInteger(reserve * steps)) ||
     !Number.isSafeInteger(context) ||
     context < 1
   )
     throw Error('INVALID_BUDGET')
+  const total = unlimited ? Number.MAX_SAFE_INTEGER : steps * reserve
   const store = initialize(db, scope, identity)
   const individual = digest(store.key)
   const tenant = scope.tenant
@@ -190,6 +194,10 @@ export function openBeing(
     usage: HistoryUsage,
   ) {
     if (!backgroundCompaction || preparations.has(window)) return
+    // With unlimited steps a finite wallet reserves its whole balance for the active turn.
+    // Wait for settlement before spending on a background summary.
+    const wallet = account.balance()
+    if (wallet.pending && wallet.interactive === 0) return
     const wait = retryAfter.get(window)
     if (wait !== undefined && usage.size <= wait) return
     const abort = new AbortController()
@@ -208,6 +216,10 @@ export function openBeing(
         allowed: (tool) => allowed.has(tool),
         room: usage.room,
         ask: (system, user, budget) => {
+          // With unlimited steps a finite wallet reserves its whole balance while a turn runs.
+          // Leave the summary until a gap between turns so it can claim its own budget.
+          const wallet = account.balance()
+          if (wallet.pending && wallet.interactive === 0) return Promise.resolve(undefined)
           attempted = true
           return ask(system, user, budget)
         },
@@ -229,7 +241,7 @@ export function openBeing(
   const evaluator = critic(db, store.key, now, criticOptions)
   let candidate: (Candidate & { window: number }) | undefined
   const life = lifecycle(db, store.key, now, timeZone)
-  const mind = psychology(db, store.key, now, steps * reserve, life.inspect)
+  const mind = psychology(db, store.key, now, total, life.inspect)
   function consolidate() {
     mind.sleep()
     dream.consolidate()
@@ -403,6 +415,9 @@ export function openBeing(
         }
       },
     }
+    const available = account.balance()[activity]
+    const budget = unlimited ? (available ?? total) : total
+    const amount = unlimited ? Math.max(1, available ?? total) : total
     const run = createFriday({
       reasoningEffort: internal && (() => internal.reasoningEffort),
       onModelStart() {
@@ -452,7 +467,7 @@ export function openBeing(
           persona: audience === 'owner' ? profile.persona : '',
         },
       },
-      limits: { steps, reserve, tokens: steps * reserve, context },
+      limits: { steps, reserve, tokens: budget, context },
       turnTimeoutMs,
     })
     const over = signal ? AbortSignal.any([signal, run.expired]) : run.expired
@@ -460,7 +475,7 @@ export function openBeing(
       over.addEventListener('abort', () => resolve(false), { once: true }),
     )
     if (
-      !account.reserve(event, activity, steps * reserve, () => {
+      !account.reserve(event, activity, amount, () => {
         if (internal) {
           life.contact(event, started)
           mind.begin(event, domain, internal)

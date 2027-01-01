@@ -366,17 +366,10 @@ test('native actor sends effort over HTTP and keeps the plan fixed through a too
   expect(requests[2].messages.at(-1).content).toBe('Content.')
 })
 
-test('maps Being step limit exhaustion to a distinct error code', async () => {
-  const { transport, connect } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
-  transport.mockImplementation(async (_, init) =>
-    isSummary(init) ? answer('note') : tool('memory_read', { ref: 'memory:directory' }),
-  )
-  const p = connect()
-  expect(await p.send('one', 'loop', vi.fn(), signal)).toEqual(
-    failure('STEP_LIMIT_REACHED', /step limit/),
-  )
-  expect(transport.mock.calls.filter(([, init]) => !isSummary(init))).toHaveLength(300)
-}, 30000)
+test('maps Being step limit exhaustion to a distinct error code', () => {
+  expect(explainError('STEP_LIMIT_REACHED', 'loop')).toMatch(/step limit/)
+  expect(explainError('STEP_LIMIT_REACHED', '循环')).toMatch(/步数上限/)
+})
 
 function overwrite(home: string, value: string) {
   const dir = join(home, '.friday', 'local-body')
@@ -834,4 +827,37 @@ test('the personal client forwards its configured daily Critic ceiling', () => {
   expect(fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' }).connect().restrictions).toMatchObject({
     criticTokens: 0,
   })
+})
+
+test('personal Chat defaults to unlimited steps and completes past three hundred tool calls', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  const p = connect()
+  let calls = 0
+  transport.mockImplementation(async () => {
+    calls++
+    if (calls <= 305)
+      return Response.json({
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              tool_calls: [
+                {
+                  id: 'c' + calls,
+                  type: 'function',
+                  function: { name: 'memory_read', arguments: '{"ref":"memory:directory"}' },
+                },
+              ],
+            },
+          },
+        ],
+        usage: { completion_tokens: 1, prompt_tokens: 4 },
+      })
+    return answer('done')
+  })
+  const result = await p.send('one', 'loop', vi.fn(), signal)
+  expect(result).toMatchObject({ type: 'done', output: 'done' })
+  expect((result as { steps: number }).steps).toBeGreaterThan(300)
+  expect(calls).toBe(306)
+  await p.drain()
 })

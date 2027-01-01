@@ -205,16 +205,20 @@ test('owner learning cannot be enabled by a team message or a maintenance sugges
   a.grantTeam(true)
   const m = script(
     () => remember,
+    'maintenance answer',
     () => remember,
+    'team answer',
   )
   expect(await a.maintain('sleep', m.provider)).toMatchObject({
-    status: 'failed',
-    output: 'invalid_tool',
+    status: 'completed',
+    output: 'maintenance answer',
   })
   expect(await a.send({ ...turn, audience: 'team' }, m.provider)).toMatchObject({
-    status: 'failed',
-    output: 'invalid_tool',
+    status: 'completed',
+    output: 'team answer',
   })
+  expect(JSON.parse(m.inputs[1]!.history[0]!.result).error.code).toBe('UNKNOWN_TOOL')
+  expect(JSON.parse(m.inputs[3]!.history[0]!.result).error.code).toBe('UNKNOWN_TOOL')
   expect(a.profile().revision).toBe(0)
   m.verify()
   db.close()
@@ -450,14 +454,14 @@ test('Being limits the Agent through public limits and receives step_limit_reach
   expect(calls).toBe(3)
   db.close()
 })
-
-test('Being defaults to three hundred steps through the public Agent limits', async () => {
+test('Being honors an explicit three hundred step limit through the public Agent limits', async () => {
   const db = new DatabaseSync(':memory:')
   const a = openBeing(db, {
     scope,
     identity,
     now: () => 42,
     allowance: { interactive: 19200 },
+    steps: 300,
   })
   let calls = 0
   let notes = 0
@@ -486,3 +490,62 @@ test('Being defaults to three hundred steps through the public Agent limits', as
   expect(calls).toBe(300)
   db.close()
 }, 30000)
+test('Being defaults to unlimited steps and no token cap through the public Agent limits', async () => {
+  const db = new DatabaseSync(':memory:')
+  const a = openBeing(db, {
+    scope,
+    identity,
+    now: () => 42,
+    allowance: { interactive: null },
+    context: 200000,
+  })
+  let calls = 0
+  const result = await a.send(turn, {
+    async *generate() {
+      calls++
+      yield {
+        type: 'completed',
+        usage: 1,
+        reply:
+          calls <= 305
+            ? { kind: 'tool', action: { name: 'memory.read', args: { ref: 'memory:directory' } } }
+            : { kind: 'text', text: 'done' },
+      }
+    },
+  })
+  expect(result).toMatchObject({ status: 'completed', output: 'done', usage: 306 })
+  expect(calls).toBe(306)
+  expect(a.balance().interactive).toBeNull()
+  db.close()
+}, 30000)
+test('unlimited steps with a finite wallet bound the turn by the wallet balance', async () => {
+  const db = new DatabaseSync(':memory:')
+  const a = openBeing(db, {
+    scope,
+    identity,
+    now: () => 42,
+    allowance: { interactive: 1000 },
+    steps: Number.MAX_SAFE_INTEGER,
+  })
+  const result = await a.send(turn, {
+    async *generate() {
+      yield { type: 'completed', usage: 4, reply: { kind: 'text', text: 'ok' } }
+    },
+  })
+  expect(result).toMatchObject({ status: 'completed', output: 'ok', usage: 4 })
+  expect(a.balance()).toEqual({ interactive: 996, maintenance: 0, pending: null })
+  const empty = openBeing(db, {
+    scope: { ...scope, id: 'empty' },
+    identity,
+    now: () => 42,
+    allowance: { interactive: 0 },
+    steps: Number.MAX_SAFE_INTEGER,
+  })
+  const idle = script()
+  expect(await empty.send({ ...turn, session: 'empty' }, idle.provider)).toEqual({
+    status: 'deferred',
+    reason: 'budget',
+  })
+  idle.verify()
+  db.close()
+})

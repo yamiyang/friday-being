@@ -96,7 +96,7 @@ test('a confirmed write remains inspectable on a failed response and never repla
   const rt = open()
   transport
     .mockResolvedValueOnce(tool('fs_write', { path: 'a.txt', content: 'once' }))
-    .mockResolvedValueOnce(new Response('unreadable'))
+    .mockResolvedValueOnce(new Response('', { status: 401 }))
   await rt.submit(input)
   expect(rt.read(task, 0)).toMatchObject({
     reply: { type: 'error' },
