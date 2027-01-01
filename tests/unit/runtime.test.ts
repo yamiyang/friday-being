@@ -1007,3 +1007,73 @@ test('submissions carry attachments to the model and reject changes to the same 
   )
   await rt.close()
 })
+
+test('runtime sessions API lists, reads, stops and interjects owner messages over IPC', async () => {
+  const { dir, input, task, transport } = setup()
+  const server = await client.listenRuntime(dir, {}, transport)
+  const api = client.runtimeClient(dir)
+  try {
+    expect(await api.sessions.list(task.name)).toEqual([])
+    await expect(api.sessions.read(task.name, 'missing')).rejects.toThrow('NOT_FOUND')
+    expect(await api.sessions.stop(task.name, 'missing')).toBe(false)
+    await expect(api.sessions.interject(task.name, 'missing', 'x')).rejects.toThrow('NOT_FOUND')
+    transport.mockResolvedValueOnce(answer('hello'))
+    await api.send(input, vi.fn(), new AbortController().signal)
+    expect(await api.sessions.list(task.name)).toEqual([
+      expect.objectContaining({
+        id: task.session,
+        kind: 'human',
+        title: 'Owner',
+        lastMessage: 'hello',
+        status: 'idle',
+      }),
+    ])
+    expect(await api.sessions.read(task.name, task.session)).toEqual([
+      expect.objectContaining({
+        senderId: 'owner',
+        senderName: 'Owner',
+        senderKind: 'human',
+        role: 'user',
+        text: 'remember me',
+      }),
+      expect.objectContaining({
+        senderId: 'Rio',
+        senderName: 'Rio',
+        senderKind: 'agent',
+        role: 'assistant',
+        text: 'hello',
+      }),
+    ])
+    const injected = await api.sessions.interject(task.name, task.session, 'owner note')
+    expect(injected).toMatchObject({
+      senderId: 'owner',
+      senderName: 'Owner',
+      senderKind: 'human',
+      role: 'user',
+      text: 'owner note',
+    })
+    expect(await api.sessions.read(task.name, task.session)).toContainEqual(injected)
+    await expect(api.sessions.read(task.name, 'missing')).rejects.toThrow('NOT_FOUND')
+    await expect(api.sessions.interject(task.name, 'missing', 'x')).rejects.toThrow('NOT_FOUND')
+    expect(await api.sessions.stop(task.name, 'missing')).toBe(false)
+    expect(await api.sessions.stop(task.name, task.session)).toBe(true)
+    expect((await api.sessions.list(task.name))[0]!.status).toBe('stopped')
+    transport.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(Error('aborted')))
+        }),
+    )
+    const pending = api.send(
+      { ...input, id: 'two', message: 'next' },
+      vi.fn(),
+      new AbortController().signal,
+    )
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2))
+    expect(await api.sessions.stop(task.name, task.session)).toBe(true)
+    await pending
+    expect((await api.sessions.list(task.name))[0]!.status).toBe('stopped')
+  } finally {
+    await server.close()
+  }
+})

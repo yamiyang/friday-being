@@ -198,12 +198,12 @@ test('forgetting a source while a summary is being written discards the summary 
   db.close()
 })
 
-test('a loan continues its conversation only under the same terms', async () => {
+test('a loan keeps its conversation when permissions change and isolates a different Body or set', async () => {
   const db = new DatabaseSync(':memory:')
   const person = openBeing(db, options)
   const body = (id: string): Body => ({
     id,
-    capabilities: async () => ['fs.read'],
+    capabilities: async () => ['fs.read', 'fs.write'],
     async *execute() {},
     inspect: vi.fn(),
     cancel: vi.fn(),
@@ -238,8 +238,11 @@ test('a loan continues its conversation only under the same terms', async () => 
   expect(await seen(lend(uuid()))).toBe(false)
   expect(await seen(lend(uuid()))).toBe(true)
   expect(await seen(lend('studio'))).toBe(false)
-  expect(await seen(lend('studio', { approval: 'always' }))).toBe(false)
-  expect(await seen(lend('studio', { expiresAt: 99 }))).toBe(false)
+  expect(await seen(lend('studio', { approval: 'always' }))).toBe(true)
+  expect(await seen(lend('studio', { expiresAt: 99 }))).toBe(true)
+  expect(await seen(lend('studio', { relationship: 'borrowed', expiresAt: 99 }))).toBe(true)
+  expect(await seen(lend('studio', { capabilities: ['fs.read', 'fs.write'] }))).toBe(true)
+  expect(await seen(lend('studio', { directory: 'other' }))).toBe(true)
   expect(await seen()).toBe(false)
   expect(await seen(set('a', 'b'))).toBe(false)
   expect(await seen(set('a', 'b'))).toBe(true)

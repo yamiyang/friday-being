@@ -32,8 +32,15 @@ export function atomic<T>(db: DatabaseSync, action: () => T) {
 // Conversation text lives in windows. Retracting a fact or changing who may read
 // closes them all, so no transcript or summary can bring the old content back.
 export function closeWindows(db: DatabaseSync, space: string, session?: string) {
-  if (session === undefined) db.prepare('DELETE FROM window_v1 WHERE space=?').run(space)
-  else db.prepare('DELETE FROM window_v1 WHERE space=? AND session=?').run(space, session)
+  if (session === undefined) {
+    for (const table of ['window_v1', 'sessions_v1', 'session_messages_v1', 'a2a_sessions_v1'])
+      db.prepare(`DELETE FROM ${table} WHERE space=?`).run(space)
+  } else {
+    db.prepare('DELETE FROM window_v1 WHERE space=? AND session=?').run(space, session)
+    db.prepare('DELETE FROM session_messages_v1 WHERE space=? AND session=?').run(space, session)
+    db.prepare('DELETE FROM sessions_v1 WHERE space=? AND id=?').run(space, session)
+    db.prepare('DELETE FROM a2a_sessions_v1 WHERE space=? AND session=?').run(space, session)
+  }
 }
 
 // Personal Beings are not capped by default. A host can still seed a finite
@@ -101,7 +108,10 @@ export function initialize(
  CREATE TABLE IF NOT EXISTS history_usage_v1(window INTEGER PRIMARY KEY,used INTEGER NOT NULL,room INTEGER NOT NULL,FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;
  CREATE TABLE IF NOT EXISTS message_v1(window INTEGER,id INTEGER,turn INTEGER,role TEXT,tool TEXT,content TEXT,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;
  CREATE TABLE IF NOT EXISTS message_images_v1(window INTEGER,message INTEGER,images TEXT NOT NULL,PRIMARY KEY(window,message),FOREIGN KEY(window,message) REFERENCES message_v1(window,id) ON DELETE CASCADE) STRICT;
- CREATE TABLE IF NOT EXISTS block_v1(window INTEGER,id INTEGER,level INTEGER,first INTEGER,last INTEGER,sources TEXT,tools TEXT,content TEXT,retired INTEGER DEFAULT 0,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;`)
+ CREATE TABLE IF NOT EXISTS block_v1(window INTEGER,id INTEGER,level INTEGER,first INTEGER,last INTEGER,sources TEXT,tools TEXT,content TEXT,retired INTEGER DEFAULT 0,PRIMARY KEY(window,id),FOREIGN KEY(window) REFERENCES window_v1(id) ON DELETE CASCADE) STRICT;
+ CREATE TABLE IF NOT EXISTS sessions_v1(space TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,goal TEXT,participants TEXT NOT NULL,members TEXT NOT NULL,last_message TEXT NOT NULL,unread INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL,next_check_at INTEGER,interest REAL,relevance REAL,updated_at INTEGER NOT NULL,PRIMARY KEY(space,id)) STRICT;
+ CREATE TABLE IF NOT EXISTS session_messages_v1(space TEXT NOT NULL,session TEXT NOT NULL,seq INTEGER NOT NULL,id TEXT NOT NULL,sender_id TEXT NOT NULL,sender_name TEXT NOT NULL,sender_kind TEXT NOT NULL,role TEXT NOT NULL,text TEXT NOT NULL,parts TEXT,at INTEGER NOT NULL,pending INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(space,session,seq),UNIQUE(space,session,id)) STRICT;
+ CREATE TABLE IF NOT EXISTS a2a_sessions_v1(space TEXT NOT NULL,principal TEXT NOT NULL,context_id TEXT NOT NULL,access TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(space,principal,context_id,access)) STRICT;`)
   db.prepare('INSERT OR IGNORE INTO beings(space,name,gender,persona) VALUES(?,?,?,?)').run(
     key,
     name,

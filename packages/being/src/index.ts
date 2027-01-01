@@ -37,6 +37,17 @@ export type { Psyche, Rating, Strategy, Controls } from './psyche.js'
 import { memory, type View } from './memory.js'
 import { transcripts } from './transcript.js'
 import { sessionHistory, sessionTools } from './sessions.js'
+import { openSessions, conversationMeta } from './conversations.js'
+export type {
+  Actor,
+  ActorKind,
+  SessionKind,
+  SessionStatus,
+  SessionMember,
+  SessionSchedule,
+  SessionSummary,
+  SessionMessage,
+} from './conversations.js'
 import { images } from './images.js'
 export type { Identity, Observation, Note, OwnerScope, Allowance, View }
 
@@ -67,6 +78,7 @@ export interface BodyAccess {
   tools?: readonly ToolProvider[]
 }
 export interface Contact {
+  id?: string
   name: string
   kind: 'human' | 'agent'
 }
@@ -80,6 +92,8 @@ export interface Turn extends View {
   event: string
   /** Images attached to this user message. */
   attachments?: ImageAttachment[]
+  /** Protocol parts from an A2A message, kept for the session transcript. */
+  parts?: unknown[]
 }
 
 export type Outcome =
@@ -93,15 +107,13 @@ const active = new Set<{ database: DatabaseSync | string; key: string }>()
 export const UNLIMITED_STEPS = Number.MAX_SAFE_INTEGER
 export const DEFAULT_STEPS = UNLIMITED_STEPS
 
-// The terms of a loan, without identifiers that change on restart. A conversation continues
-// after a restart, but never into a turn with other or withdrawn access.
+// The stable identity of the lent Body or Body set. Permission changes on the same
+// Body keep the conversation; a different Body or set gets its own window.
 function terms(grant: BodyGrant | BodyGrantSet | null): unknown {
   if (!grant) return null
   if ('grants' in grant)
     return Object.entries(grant.grants).map(([name, member]) => [name, terms(member)])
-  const { bodyId, relationship, approval, directory, expiresAt, capabilities, workspace } = grant
-  const body = bodyId.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, '')
-  return [body, relationship, approval, directory, expiresAt, capabilities, workspace]
+  return grant.bodyId.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, '')
 }
 
 export function openBeing(
@@ -141,6 +153,7 @@ export function openBeing(
   const dream = dreaming(db, store.key)
   const graph = memory(store, teamNotes, dream.edges)
   const windows = transcripts(db, store.key)
+  const sessions = openSessions(db, store.key, now)
   const history = sessionHistory(db, store.key, now)
   type Preparation = { session: string; abort: AbortController; promise: Promise<void> }
   const preparations = new Map<number, Preparation>()
@@ -275,7 +288,7 @@ export function openBeing(
       })
   }
   async function act(
-    { session, audience, user, event, contact, domain = 'general', attachments }: Turn,
+    { session, audience, user, event, contact, domain = 'general', attachments, parts }: Turn,
     provider: ModelProvider,
     activity: Activity,
     signal?: AbortSignal,
@@ -297,6 +310,8 @@ export function openBeing(
     const window =
       activity === 'interactive' ? windows.open(session, audience, digest(terms(grant))) : 0
     let outstanding = false
+    let tracked = false
+    let settled = false
     let historyUsage: HistoryUsage | undefined
     let usage = 0
     function stale() {
@@ -337,6 +352,28 @@ export function openBeing(
                 return [
                   ...speaker,
                   { id: 'directory', content: JSON.stringify(visible), required: true },
+                ]
+              },
+            },
+            {
+              name: 'sessions',
+              version: '1',
+              provide() {
+                const pending = sessions.pending(session)
+                if (!pending.length) return []
+                return [
+                  {
+                    id: 'owner.interjections',
+                    content: JSON.stringify(
+                      pending.map(({ senderId, senderName, text, at }) => ({
+                        senderId,
+                        senderName,
+                        text,
+                        at,
+                      })),
+                    ),
+                    required: true,
+                  },
                 ]
               },
             },
@@ -490,6 +527,23 @@ export function openBeing(
       })
     )
       return { status: 'deferred', reason: 'budget' } as const
+    if (activity === 'interactive') {
+      const speaker = !contact || audience === 'owner' ? undefined : contact
+      sessions.ensure(session, conversationMeta(profile.name, speaker))
+      const sender = speaker
+        ? { id: speaker.id ?? speaker.name, name: speaker.name, kind: speaker.kind }
+        : { id: 'owner', name: 'Owner', kind: 'human' as const }
+      sessions.record(session, {
+        senderId: sender.id,
+        senderName: sender.name,
+        senderKind: sender.kind,
+        role: 'user',
+        text: user,
+        ...(parts ? { parts } : {}),
+      })
+      sessions.setStatus(session, 'running')
+      tracked = true
+    }
     // Only consecutive deliveries in the same authorized view can be related.
     const prior = candidate?.window === window ? candidate : undefined
     candidate = undefined
@@ -522,6 +576,8 @@ export function openBeing(
       const finished = now()
       const outdated = stale()
       if (outstanding) {
+        sessions.setStatus(session, 'stopped')
+        settled = true
         if (internal) mind.finish(event, 'interrupted', observed, finished)
         return { status: 'unsettled', event } as const
       }
@@ -535,7 +591,11 @@ export function openBeing(
           )
       })
       if (internal && internal.fatigue + 0.09 >= 0.6) requestDream()
-      if (outdated) return { status: 'invalidated', usage } as const
+      if (outdated) {
+        sessions.setStatus(session, 'stopped')
+        settled = true
+        return { status: 'invalidated', usage } as const
+      }
       if (window && historyUsage) schedulePreparation(window, session, provider, historyUsage)
       if (activity === 'interactive' && state.status === 'completed') {
         candidate = internal
@@ -550,8 +610,19 @@ export function openBeing(
           : undefined
         if (candidate) evaluator.consider(candidate, prior, provider, () => !stale())
       }
+      if (tracked && state.status === 'completed')
+        sessions.record(session, {
+          senderId: profile.name,
+          senderName: profile.name,
+          senderKind: 'agent',
+          role: 'assistant',
+          text: state.output,
+        })
+      sessions.setStatus(session, state.status === 'completed' ? 'idle' : 'stopped')
+      settled = tracked
       return { status: state.status, output: state.output, usage }
     } finally {
+      if (tracked && !settled) sessions.setStatus(session, 'stopped')
       active.delete(lock)
       signal?.removeEventListener('abort', stop)
     }
@@ -579,6 +650,8 @@ export function openBeing(
       life.sleep(consolidate)
     },
     profile: store.profile,
+    /** The Being's unified conversation index. */
+    sessions,
     /** Fitted history of the last model request, in UTF-16 units. */
     contextUsage: windows.contextUsage,
     grantTeam: (enabled: boolean) => {
