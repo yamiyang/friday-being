@@ -10,7 +10,8 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
   expect(files.length).toBeGreaterThan(0)
   for (const path of files) {
     const src = readFileSync(path, 'utf8')
-    expect(src).not.toMatch(/\b(fetch|WebSocket|process|require|eval)\b|import\s*\(/)
+    if (path !== 'packages/being/src/model.ts')
+      expect(src).not.toMatch(/\b(fetch|WebSocket|process|require|eval)\b|import\s*\(/)
     for (const { fileName } of ts.preProcessFile(src).importedFiles) {
       if (
         ['social', 'tasks', 'web'].some((name) => path === `packages/being/src/${name}.ts`) &&
@@ -20,6 +21,11 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
       if (
         path === 'packages/being/src/plan.ts' &&
         ['node:http', 'node:fs', 'node:path'].includes(fileName)
+      )
+        continue
+      if (
+        path === 'packages/being/src/model.ts' &&
+        ['node:fs', 'node:path', 'node:child_process'].includes(fileName)
       )
         continue
       if (path === 'packages/being/src/runtime.ts' && fileName === 'node:async_hooks') continue

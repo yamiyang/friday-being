@@ -1,4 +1,5 @@
 import { openLocalPlans, type PlanProvider } from './plan.js'
+import { modelConfig, type Keychain } from './model.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -21,6 +22,8 @@ import {
 
 import { openSocial, type Social, type SocialOptions } from './social.js'
 export { builtinPlans, openLocalPlans, planAccounts } from './plan.js'
+export { clearModelProfile, readModelProfile, saveModelProfile, type ModelProfile } from './model.js'
+export type { Keychain } from './model.js'
 export type {
   PlanAccount,
   PlanAuthorization,
@@ -101,6 +104,7 @@ export function openLibrary(
   cwd = resolve('.'),
   sharedLane?: { tail: Promise<unknown> },
   providers?: readonly PlanProvider[],
+  keychain?: Keychain | null,
 ) {
   const root = join(home, '.friday', 'being')
   mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -124,8 +128,19 @@ export function openLibrary(
   const bodies = personalBodies(home, env, cwd, Date.now)
   let plans: ReturnType<typeof openLocalPlans> | undefined
   const accounts = () => (plans ??= openLocalPlans(home, Date.now, undefined, providers))
+  const fallback = () => modelConfig(home, env, keychain)
+  function describe(name: string) {
+    const selected = accounts().selected(name)
+    const model = fallback()
+    return {
+      model: selected?.model ?? model?.model ?? null,
+      ready: !!(selected || model),
+      channels: !!model,
+    }
+  }
   return {
     list,
+    describe,
     // The owner's Agent interface, passed through unchanged.
     bodies: { list: bodies.list, inspect: bodies.inspect, transfer: bodies.transfer },
     open: (
@@ -133,19 +148,26 @@ export function openLibrary(
       config?: Provider,
       mode?: string,
       transport?: CompatibleOptions['transport'],
-    ) =>
-      connectBeing(
+    ) => {
+      if (config) validateProvider(config)
+      const defaults = () => {
+        const resolved = config ?? fallback()
+        const wire = transport ?? config?.transport
+        return resolved && { ...resolved, ...(wire && { transport: wire }) }
+      }
+      return connectBeing(
         db,
         identity,
         env,
         bodies,
         resources,
-        config,
+        defaults,
         (verify) => personalBodies(home, env, cwd, Date.now, { verify }),
         mode,
         sharedLane,
         () => accounts().provider(identity.name, transport ?? config?.transport),
-      ),
+      )
+    },
     close: () => {
       for (const release of resources) void release()
       resources.clear()
@@ -216,20 +238,32 @@ function connectBeing(
   env: NodeJS.ProcessEnv,
   bodies: BodyTransfers,
   resources: Set<() => Promise<void>>,
-  config: Provider | undefined,
+  defaults: () => Provider | undefined,
   lend: (verify: VerifyOwner) => BodyTransfers,
   mode?: string,
   lane = { tail: Promise.resolve() as Promise<unknown> },
   plan?: () => ModelProvider | undefined,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
-  const reviewer =
-    config &&
-    openAICompatible({
-      ...config,
-      model: env.FRIDAY_BEING_CRITIC_MODEL || config.model,
-      allowTextStop: true,
-    })
+  const configuration = () => defaults()
+  const configured = (): ModelProvider | undefined => {
+    const config = configuration()
+    return config && openAICompatible({ ...config, retryRejected: true, allowTextStop: true })
+  }
+  const reviewer: ModelProvider = {
+    async *generate(input, options) {
+      const config = configuration()
+      if (!config) {
+        yield { type: 'error', code: 'MISSING_PROVIDER', retryable: false }
+      } else {
+        yield* openAICompatible({
+          ...config,
+          model: env.FRIDAY_BEING_CRITIC_MODEL || config.model,
+          allowTextStop: true,
+        }).generate(input, options)
+      }
+    },
+  }
   const person = openPersonal(db, identity, env, bodies, Date.now, reviewer, mode)
   const { scope } = person
   const space = JSON.stringify([scope.tenant, scope.owner, scope.id])
@@ -285,7 +319,6 @@ function connectBeing(
     pending.finish(allow)
     return true
   }
-  const actor = config && openAICompatible({ ...config, retryRejected: true, allowTextStop: true })
   // The owner and the contacts share one Being, so their turns run one after another.
   let own = false
   let guest = false
@@ -303,7 +336,7 @@ function connectBeing(
     ownerTools,
     ...options
   }: ConnectOptions): Promise<Connection> {
-    if (!actor) throw Error('MISSING_PROVIDER')
+    if (!configured()) throw Error('MISSING_PROVIDER')
     if (disconnect) throw Error('CONNECTED')
     // The speaker is not the owner here, so Bodies come from a stricter set of grants.
     const signers = new Map<string, string | undefined>()
@@ -332,7 +365,9 @@ function connectBeing(
             try {
               if (turn.audience === 'owner' && ownerTools)
                 access = { ...access, tools: [...access.tools!, ...ownerTools()] }
-              const result = await person.send({ ...turn, domain }, actor, signal, access)
+              const provider = configured()
+              if (!provider) throw Error('MISSING_PROVIDER')
+              const result = await person.send({ ...turn, domain }, provider, signal, access)
               if (result.status === 'unsettled') person.hold(result.event)
               return result
             } finally {
@@ -369,7 +404,7 @@ function connectBeing(
     plugins: readonly ToolProvider[] = [],
     attachments?: readonly ImageAttachment[],
   ): Promise<Reply> {
-    const driver = plan?.() ?? actor
+    const driver = plan?.() ?? configured()
     if (!driver) throw Error('MISSING_PROVIDER')
     if (busy())
       return { type: 'error', code: 'BUSY', text: explainError('BUSY', user)!, retry: true }
@@ -412,7 +447,7 @@ function connectBeing(
       code = 'RUN_FAILED'
     const title = (name: string) =>
       name === 'introspect' ? { title: localize(user, '内省', 'Introspection') } : {}
-    const compaction = actor ?? provider
+    const compaction = configured() ?? provider
     const counted: ModelProvider = {
       generate(input, request) {
         // Condensing is part of a step, not a step of its own.

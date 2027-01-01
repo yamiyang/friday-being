@@ -10,7 +10,7 @@ const env = {
   PATH: process.env.PATH,
   HOME: cwd,
   npm_config_cache: join(cwd, 'cache'),
-  FRIDAY_API_KEY: 'synthetic',
+  FRIDAY_API_KEY: 'synthetic-key',
 }
 const run = (cmd, args, input) =>
   execFileSync(cmd, args, { cwd, env, input, encoding: 'utf8', timeout: 20000 })

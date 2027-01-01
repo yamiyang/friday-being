@@ -15,7 +15,7 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm start
 ```
 
-Friday Being reads the provider from `~/.friday/config.json` and the secret from the environment variable named by `provider.apiKeyEnv`. If you already use Friday Harness, open the same configured terminal. Without a profile, set `FRIDAY_BASE_URL`, `FRIDAY_MODEL` and `FRIDAY_API_KEY` in your shell. Supply the API root including its version prefix. Use a model that supports OpenAI-compatible tool calls.
+Friday Being resolves the default provider in this order: the owner's saved model profile (`~/.friday/being/model.json`, written by a host such as the Chat model plugin), then the provider in `~/.friday/config.json` with the secret from the environment variable named by `provider.apiKeyEnv`, then `FRIDAY_BASE_URL`, `FRIDAY_MODEL` and `FRIDAY_API_KEY`. If you already use Friday Harness, open the same configured terminal. Supply the API root including its version prefix. Use a model that supports OpenAI-compatible tool calls. A Being's selected subscription plan replaces this default for owner-initiated conversations only.
 
 On macOS, a [Keychain reference](host.md#macos-keychain) lets the CLI use a saved credential even when launched outside your interactive shell. An explicit environment key takes precedence.
 
@@ -155,4 +155,4 @@ Open the printed authorization URL on the same machine and grant the plan usage.
 
 Account providers are plugins. Each implements `PlanProvider` from `packages/being/src/plan.ts` and is listed by `builtinPlans`: the built-in `chatgpt` plugin handles OpenAI's Sign in with ChatGPT flow. Storage, per-Being selection, request budgets, the CLI and Chat settings only read the plugin's metadata and methods, so another provider is a new module plus one registry entry. Embedded hosts can pass their own providers to `openLocalPlans` or `openLibrary`.
 
-Only direct conversations started by the owner can use the selected plan. Contact traffic and background work use the previously configured model where available. Each provider plugin sets its own request budget: ChatGPT allows six requests per turn and 60 per registered account per UTC day across its Beings. The subscription's own usage limits still apply. Credentials are stored in the local private Being directory (`plans.sqlite`) separately from conversation and memory data.
+Only direct conversations started by the owner can use the selected plan. Contact traffic, the Critic and background work use the default provider where available and never spend a selected plan. The default is resolved again for each turn, so changing it applies to the next message without restarting. Each provider plugin sets its own request budget: ChatGPT allows six requests per turn and 60 per registered account per UTC day across its Beings. The subscription's own usage limits still apply. Credentials are stored in the local private Being directory (`plans.sqlite`) separately from conversation and memory data.

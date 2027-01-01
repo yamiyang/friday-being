@@ -66,7 +66,7 @@ export function online(
       if (!link) {
         const library = store(entry)
         try {
-          const actor = library.open(entry.identity, entry.model && { ...entry.model, transport })
+          const actor = library.open(entry.identity, entry.model && { ...entry.model }, undefined, transport)
           const options = await host.open(entry.config)
           const connection = await actor.connect({
             ...options,

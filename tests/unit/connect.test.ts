@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClient } from '@kinyo/harness/a2a'
 import {
+  clearModelProfile,
   openLibrary,
+  saveModelProfile,
   type Channel,
   type ChannelPort,
   type ConnectOptions,
@@ -45,15 +47,18 @@ const tool = ({ name, args }: Call) =>
 const read = () => tool({ name: 'fs_read', args: { path: 'plan.txt' } })
 const write = () => tool({ name: 'fs_write', args: { path: 'out.txt', content: 'x' } })
 
-function setup(env: NodeJS.ProcessEnv = {}) {
+function setup(env: NodeJS.ProcessEnv = {}, defaults = false) {
   const root = mkdtempSync(join(tmpdir(), 'being-connect-'))
   clean.push(() => rmSync(root, { recursive: true, force: true }))
   const cwd = join(root, 'project')
   mkdirSync(cwd)
   writeFileSync(join(cwd, 'plan.txt'), 'the plan')
-  const library = openLibrary(root, env, cwd)
+  const library = openLibrary(root, env, cwd, undefined, undefined, null)
   const transport = vi.fn<typeof fetch>()
-  const being = library.open(identity, { ...model, transport, stream: false })
+  if (defaults) saveModelProfile(root, model)
+  const being = defaults
+    ? library.open(identity, undefined, undefined, transport)
+    : library.open(identity, { ...model, transport, stream: false })
   clean.push(async () => {
     await being.drain()
     library.close()
@@ -101,7 +106,7 @@ function setup(env: NodeJS.ProcessEnv = {}) {
     const [artifact] = task!.artifacts ?? []
     return { state: task!.status.state, text: artifact && (artifact.parts[0] as any).text }
   }
-  return { library, being, transport, options, authorize, stop, hear, cwd, port: () => port }
+  return { root, library, being, transport, options, authorize, stop, hear, cwd, port: () => port }
 }
 const seen = (transport: ReturnType<typeof setup>['transport'], index: number) =>
   String(transport.mock.calls[index]![1]!.body)
@@ -432,4 +437,19 @@ test('the host may allow encrypted reports to a direct report without an approva
   expect(events.map(({ type }) => type)).toContain('result')
   expect(events.map(({ type }) => type)).not.toContain('approval')
   expect(seen(transport, 1)).toContain('hello from bob')
+})
+
+test('a guest turn resolves the default model per turn and fails when it is removed', async () => {
+  const { root, being, transport, options, hear } = setup({}, true)
+  await being.connect(options)
+  transport.mockResolvedValueOnce(text('first'))
+  expect(await hear('bob', 'hello')).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'first' })
+  expect(JSON.parse(String(transport.mock.calls[0]![1]!.body)).model).toBe('m')
+  saveModelProfile(root, { ...model, model: 'next' })
+  transport.mockResolvedValueOnce(text('second'))
+  expect(await hear('bob', 'again')).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'second' })
+  expect(JSON.parse(String(transport.mock.calls[1]![1]!.body)).model).toBe('next')
+  clearModelProfile(root)
+  expect((await hear('bob', 'gone')).state).toBe('TASK_STATE_FAILED')
+  expect(transport).toHaveBeenCalledTimes(2)
 })

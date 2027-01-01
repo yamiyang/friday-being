@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
@@ -12,6 +12,7 @@ import {
 } from '@kinyo/harness'
 import type { runtimeClient } from './client.js'
 import { openLocalPlans } from './plan.js'
+import { resolveModel } from './model.js'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 
 interface Host {
@@ -29,59 +30,16 @@ interface Host {
 }
 const help =
   'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] [--image PATH] "message" | serve | shutdown | channels-status | enroll | unenroll | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | plan list|login|models|use|clear|disconnect | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
-// A shell-independent credential reference must be bound to the saved destination.
-function fromKeychain(home: string, lookup: Host['keychain'], baseURL: string, apiKeyEnv: string) {
-  const file = join(home, '.friday', 'being', 'keychain.json')
-  if (!lookup || !existsSync(file)) return
-  const pin = JSON.parse(readFileSync(file, 'utf8'))
-  if (
-    pin.baseURL !== baseURL ||
-    pin.apiKeyEnv !== apiKeyEnv ||
-    ![pin.service, pin.account].every((value) => typeof value === 'string' && value.trim())
-  )
-    return
-  try {
-    return lookup(pin.service, pin.account)
-  } catch {
-    throw Error('KEYCHAIN_UNAVAILABLE')
-  }
-}
 function connect({ home, env, transport, keychain }: Host) {
-  const path = join(home, '.friday', 'config.json')
-  const saved = existsSync(path)
-  const profile = saved
-    ? JSON.parse(readFileSync(path, 'utf8')).provider
-    : {
-        type: 'openai-compatible',
-        model: env.FRIDAY_MODEL,
-        baseURL: env.FRIDAY_BASE_URL,
-        apiKeyEnv: 'FRIDAY_API_KEY',
-      }
-  const { type, baseURL, model, apiKeyEnv, stream, timeoutMs, tokenParameter, vision } = profile
-  if (
-    type !== 'openai-compatible' ||
-    !baseURL ||
-    !model ||
-    model === 'your-model-id' ||
-    new URL(baseURL).hostname === 'gateway.example' ||
-    !apiKeyEnv
-  )
-    throw Error('CONFIG')
-  const apiKey = env[apiKeyEnv] || (saved && fromKeychain(home, keychain, baseURL, apiKeyEnv))
-  if (!apiKey) throw Error('MISSING_KEY')
-  const shared = {
-    baseURL,
-    model,
-    apiKey,
-    transport,
-    stream,
-    tokenParameter,
-    timeoutMs,
-    vision,
-    allowTextStop: true,
-  }
+  const resolved = resolveModel(home, env, keychain ?? null)
+  if (!resolved.config) throw Error(resolved.error)
+  const config = resolved.config
+  const shared = { ...config, transport, allowTextStop: true }
   const upstream = openAICompatible({ ...shared, retryRejected: true })
-  const reviewer = openAICompatible({ ...shared, model: env.FRIDAY_BEING_CRITIC_MODEL || model })
+  const reviewer = openAICompatible({
+    ...shared,
+    model: env.FRIDAY_BEING_CRITIC_MODEL || config.model,
+  })
   let failure = ''
   const provider: ModelProvider = {
     async *generate(input, options) {
