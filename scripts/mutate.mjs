@@ -107,7 +107,7 @@ try {
     if (file === 'social') tests.push('tests/unit/connect.test.ts')
     const result = spawnSync(
       resolve('node_modules/.bin/vitest'),
-      ['run', '--no-coverage', '--bail=1', ...tests],
+      ['run', '--no-coverage', '--maxWorkers=1', '--bail=1', ...tests],
       {
         cwd,
         encoding: 'utf8',
