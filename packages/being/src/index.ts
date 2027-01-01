@@ -425,6 +425,7 @@ export function openBeing(
         outstanding = true
       },
       onEvent(e) {
+        if (e.type === 'error' && e.code === 'plan_budget') outstanding = false
         if (
           e.type === 'completed' &&
           Number.isSafeInteger(e.usage) &&

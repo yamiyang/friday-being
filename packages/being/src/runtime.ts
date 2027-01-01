@@ -17,7 +17,7 @@ export interface TurnKey {
 }
 export interface Submission extends TurnKey {
   identity: Identity
-  model: Omit<Provider, 'transport'>
+  model?: Omit<Provider, 'transport'>
   message: string
   device?: string
   cwd: string
@@ -202,12 +202,12 @@ export function runtimeFactory(library: typeof openLibrary) {
         mode,
         localExec,
         ceiling,
-        model.baseURL,
-        model.model,
-        model.apiKey,
-        model.stream,
-        model.tokenParameter,
-        model.timeoutMs,
+        model?.baseURL,
+        model?.model,
+        model?.apiKey,
+        model?.stream,
+        model?.tokenParameter,
+        model?.timeoutMs,
         identity.gender,
         identity.persona,
       )
@@ -215,7 +215,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       if (old?.binding === binding) return old.actor
       const store = workspace({ identity, cwd, localExec, criticTokens })
       try {
-        const actor = store.open(identity, { ...model, transport: request }, mode)
+        const actor = store.open(identity, model && { ...model, transport: request }, mode, request)
         if (old) retire(old)
         residents.set(name, { store, actor, binding })
         return actor
@@ -265,8 +265,8 @@ export function runtimeFactory(library: typeof openLibrary) {
         text(cwd, 4096),
         mode,
         localExec,
-        model.baseURL,
-        model.model,
+        model?.baseURL,
+        model?.model,
       )
       const prior = db.prepare('SELECT fingerprint FROM turns_v1 WHERE key=?').get(key)
       if (prior) {

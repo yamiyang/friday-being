@@ -17,6 +17,11 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
         fileName === '@kinyo/harness/a2a'
       )
         continue
+      if (
+        path === 'packages/being/src/plan.ts' &&
+        ['node:http', 'node:fs', 'node:path'].includes(fileName)
+      )
+        continue
       if (path === 'packages/being/src/runtime.ts' && fileName === 'node:async_hooks') continue
       if (
         path === 'packages/being/src/ipc.ts' &&

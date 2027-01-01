@@ -21,12 +21,13 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Verify with a clean environment and no outbound network
         run: |
-          sudo unshare --net -- sudo -u "$(id -un)" env -i HOME="$HOME" PATH="$PATH" CI=true bash -ec '
+          sudo unshare --net -- bash -ec "ip link set lo up
+          exec sudo -u '$(id -un)' env -i HOME='$HOME' PATH='$PATH' CI=true bash -ec '
             pnpm controls
             pnpm test
             pnpm mutate
             pnpm pack:npm
-          '
+          '"
       - name: Upload the verified installable CLI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

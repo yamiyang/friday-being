@@ -1,3 +1,4 @@
+import { openLocalPlans, type PlanProvider } from './plan.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -18,6 +19,15 @@ import {
 } from '@kinyo/harness'
 
 import { openSocial, type Social, type SocialOptions } from './social.js'
+export { builtinPlans, openLocalPlans, planAccounts } from './plan.js'
+export type {
+  PlanAccount,
+  PlanAuthorization,
+  PlanGrant,
+  PlanProvider,
+  PlanProviderInfo,
+  PlanSelection,
+} from './plan.js'
 export type { Authorization, Channel, ChannelPort, Person } from './social.js'
 export { webChannel, type WebChannel, type WebOptions, type WebPeer } from './web.js'
 export { parseConsent, type Consent } from '@kinyo/harness'
@@ -88,6 +98,7 @@ export function openLibrary(
   env: NodeJS.ProcessEnv,
   cwd = resolve('.'),
   sharedLane?: { tail: Promise<unknown> },
+  providers?: readonly PlanProvider[],
 ) {
   const root = join(home, '.friday', 'being')
   mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -109,11 +120,18 @@ export function openLibrary(
   }
   const resources = new Set<() => Promise<void>>()
   const bodies = personalBodies(home, env, cwd, Date.now)
+  let plans: ReturnType<typeof openLocalPlans> | undefined
+  const accounts = () => (plans ??= openLocalPlans(home, Date.now, undefined, providers))
   return {
     list,
     // The owner's Agent interface, passed through unchanged.
     bodies: { list: bodies.list, inspect: bodies.inspect, transfer: bodies.transfer },
-    open: (identity: Identity, config?: Provider, mode?: string) =>
+    open: (
+      identity: Identity,
+      config?: Provider,
+      mode?: string,
+      transport?: CompatibleOptions['transport'],
+    ) =>
       connectBeing(
         db,
         identity,
@@ -124,10 +142,12 @@ export function openLibrary(
         (verify) => personalBodies(home, env, cwd, Date.now, { verify }),
         mode,
         sharedLane,
+        () => accounts().provider(identity.name, transport ?? config?.transport),
       ),
     close: () => {
       for (const release of resources) void release()
       resources.clear()
+      plans?.close()
       db.close()
     },
   }
@@ -137,6 +157,7 @@ const causes = new Map([
   ['denied', 'DENIED'],
   ['step_limit_reached', 'STEP_LIMIT_REACHED'],
   ['budget_exhausted', 'BUDGET_EXHAUSTED'],
+  ['plan_budget', 'PLAN_BUDGET'],
   ['CONTEXT_LIMIT', 'CONTEXT_LIMIT'],
   ['turn_timeout', 'TURN_TIMEOUT'],
   ['output_limit', 'OUTPUT_LIMIT'],
@@ -166,6 +187,12 @@ export function explainError(code: string, request: string, acted = false) {
       'Being 对话额度不足，请在终端检查余额。',
       'This Being is out of conversation allowance. Check its balance in the terminal.',
     )
+  if (code === 'PLAN_BUDGET')
+    return localize(
+      request,
+      '已达到 Friday 的订阅账号请求上限。',
+      'Friday reached its subscription request limit.',
+    )
   if (code === 'BODY_UNAVAILABLE')
     return localize(
       request,
@@ -191,6 +218,7 @@ function connectBeing(
   lend: (verify: VerifyOwner) => BodyTransfers,
   mode?: string,
   lane = { tail: Promise.resolve() as Promise<unknown> },
+  plan?: () => ModelProvider | undefined,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const reviewer =
@@ -338,12 +366,13 @@ function connectBeing(
     channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined = social,
     plugins: readonly ToolProvider[] = [],
   ): Promise<Reply> {
-    if (!config) throw Error('MISSING_PROVIDER')
+    const driver = plan?.() ?? actor
+    if (!driver) throw Error('MISSING_PROVIDER')
     if (busy())
       return { type: 'error', code: 'BUSY', text: explainError('BUSY', user)!, retry: true }
     own = true
     try {
-      return await alone(() => run(session, user, emit, signal, event, channel, plugins))
+      return await alone(() => run(session, user, emit, signal, event, channel, plugins, driver))
     } finally {
       own = false
     }
@@ -356,6 +385,7 @@ function connectBeing(
     event: string,
     channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined,
     plugins: readonly ToolProvider[],
+    provider: ModelProvider,
   ): Promise<Reply> {
     const toolProviders = channel ? [channel.tools, ...plugins] : plugins
     const readTools = new Set(
@@ -370,13 +400,13 @@ function connectBeing(
     }
     current = session
     resources.add(person.release)
-    const provider = actor!
     let steps = 0,
       action = '',
       open = false,
       code = 'RUN_FAILED'
     const title = (name: string) =>
       name === 'introspect' ? { title: localize(user, '内省', 'Introspection') } : {}
+    const compaction = actor ?? provider
     const counted: ModelProvider = {
       generate(input, request) {
         // Condensing is part of a step, not a step of its own.
@@ -384,7 +414,7 @@ function connectBeing(
           steps++
           emit({ type: 'thinking' })
         }
-        return provider.generate(input, request)
+        return (input.purpose ? compaction : provider).generate(input, request)
       },
     }
     const display: Display = {

@@ -10,6 +10,7 @@ import {
   type ModelProvider,
 } from '@kinyo/harness'
 import type { runtimeClient } from './client.js'
+import { openLocalPlans } from './plan.js'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 
 interface Host {
@@ -26,7 +27,7 @@ interface Host {
   transport?: CompatibleOptions['transport']
 }
 const help =
-  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | serve | shutdown | channels-status | enroll | unenroll | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
+  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | serve | shutdown | channels-status | enroll | unenroll | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | plan list|login|models|use|clear|disconnect | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
 // A shell-independent credential reference must be bound to the saved destination.
 function fromKeychain(home: string, lookup: Host['keychain'], baseURL: string, apiKeyEnv: string) {
   const file = join(home, '.friday', 'being', 'keychain.json')
@@ -105,34 +106,35 @@ export async function main(argv: string[], host: Host): Promise<number> {
     return 0
   }
   if (
-    flags.has(arg!) ||
-    (argv.length !==
-      (
-        {
-          chat: 1,
-          turns: 1,
-          enroll: 1,
-          unenroll: 1,
-          'channels-status': 1,
-          inspect: 3,
-          cancel: 3,
-          resolve: 4,
-          run: 2,
-          psyche: 1,
-          sleep: 1,
-          status: 1,
-          life: 1,
-          start: 1,
-          stop: 1,
-          tick: 1,
-          critic: 1,
-          memory: 1,
-          fund: 2,
-          hold: 2,
-          reconcile: 3,
-        } as Record<string, number>
-      )[command] &&
-      argv.length !== 0)
+    command !== 'plan' &&
+    (flags.has(arg!) ||
+      (argv.length !==
+        (
+          {
+            chat: 1,
+            turns: 1,
+            enroll: 1,
+            unenroll: 1,
+            'channels-status': 1,
+            inspect: 3,
+            cancel: 3,
+            resolve: 4,
+            run: 2,
+            psyche: 1,
+            sleep: 1,
+            status: 1,
+            life: 1,
+            start: 1,
+            stop: 1,
+            tick: 1,
+            critic: 1,
+            memory: 1,
+            fund: 2,
+            hold: 2,
+            reconcile: 3,
+          } as Record<string, number>
+        )[command] &&
+        argv.length !== 0))
   ) {
     host.output.write(help)
     return 2
@@ -141,6 +143,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
   let db: DatabaseSync | undefined
   let drain: (() => Promise<void>) | undefined
   let end: (() => void) | undefined
+  let plans: ReturnType<typeof openLocalPlans> | undefined
   let error = 'Cannot open the personal SQLite store.'
   try {
     const name = host.env.FRIDAY_BEING_NAME ?? 'Friday'
@@ -179,7 +182,43 @@ export async function main(argv: string[], host: Host): Promise<number> {
     chmodSync(path, 0o600)
     // The foreground runner and the chat terminal can commit at the same time.
     db.exec('PRAGMA busy_timeout = 3000')
-    let reviewer: ModelProvider
+    plans = openLocalPlans(host.home, host.now, host.transport)
+    if (command === 'plan') {
+      error =
+        'Usage: friday-being plan list | login PROVIDER [ACCOUNT] | models PROVIDER ACCOUNT | use PROVIDER ACCOUNT MODEL | clear | disconnect PROVIDER ACCOUNT'
+      if (arg === 'login' && value && argv.length <= 4) {
+        error =
+          'Unable to connect your account. Start again and check the granted plan permissions.'
+        const login = await plans.signIn(value, argv[3])
+        print('Open this URL in a browser on this machine:')
+        print(login.url)
+        const account = await login.completed
+        if (!account) throw Error('PLAN_CALLBACK')
+        print('Connected account ' + account)
+      } else if (arg === 'list' && argv.length === 2) print(JSON.stringify(plans.list()))
+      else if (arg === 'models' && value && argv[3] && argv.length === 4)
+        print(JSON.stringify(await plans.models(value, argv[3])))
+      else if (arg === 'use' && value && argv[3] && argv[4] && argv.length === 5) {
+        plans.select(name, value, argv[3], argv[4])
+        print('Plan account selected for ' + name)
+      } else if (arg === 'clear' && argv.length === 2) {
+        plans.select(name, '', null, '')
+        print('Plan selection cleared for ' + name)
+      } else if (arg === 'disconnect' && value && argv[3] && argv.length === 4) {
+        plans.disconnect(value, argv[3])
+        print('Plan account disconnected from Friday.')
+      } else throw Error('PLAN_COMMAND')
+      return 0
+    }
+    let model: ReturnType<typeof connect> | undefined
+    let modelError: unknown
+    if (command === 'chat' || command === 'run') {
+      try {
+        model = connect(host)
+      } catch (failure) {
+        modelError = failure
+      }
+    }
     error = 'Check FRIDAY_BEING_TIMEZONE and the personal store.'
     const person = openPersonal(
       db,
@@ -187,7 +226,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       host.env,
       personalBodies(host.home, host.env, host.cwd, host.now),
       host.now,
-      { generate: (input, opts) => reviewer.generate(input, opts) },
+      model?.reviewer,
       mode,
     )
     release = person.release
@@ -259,8 +298,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       return 1
     }
     error = 'Check ~/.friday/config.json or set FRIDAY_BASE_URL, FRIDAY_MODEL and FRIDAY_API_KEY.'
-    const model = connect(host)
-    reviewer = model.reviewer
+    if (!model && !plans.selected(name)) throw modelError
     error = 'Cannot share this directory. Start in a project or pass --no-body.'
     person.access(view.session, review)
     error = 'Unable to complete this request. Check the input and local status.'
@@ -306,7 +344,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
             ...task,
             identity: person.profile(),
             cwd: host.cwd,
-            model: model.config,
+            model: model?.config,
             message: user,
             ...workspaceRestrictions(host.env, mode),
           },
@@ -329,7 +367,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       }
       const result = await person.send(
         { ...view, event, domain, user },
-        model.provider,
+        plans!.provider(name) ?? model!.provider,
         undefined,
         person.access(view.session, review),
       )
@@ -364,7 +402,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
       person.hold(result.event)
       print(
         'Request failed (' +
-          model.failure() +
+          (model?.failure() ?? 'plan') +
           '). Usage unknown. Reservation held for ' +
           result.event +
           '.',
@@ -487,6 +525,7 @@ export async function main(argv: string[], host: Host): Promise<number> {
     await release?.()
     await drain?.()
     end?.()
+    plans?.close()
     db?.close()
   }
 }

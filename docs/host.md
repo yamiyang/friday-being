@@ -155,6 +155,12 @@ Use `fund(amount)` to add interactive capacity when a finite allowance is config
 
 A SQLite transaction can cover a correction, deduplication and the source revision together. An indexed header table avoids loading all evidence into each prompt. A separate graph service or vector database would add a deployment dependency before there is recall or latency evidence for it. Revisit the store when ranking every visible header or serializing local writers becomes measurable overhead. Multi-host work requires fencing and durable action receipts. The current guard against settling a live request is process-local.
 
+## Subscription account providers
+
+An account provider is a `PlanProvider` plugin from `packages/being/src/plan.ts`. `builtinPlans(now)` registers the bundled ones, starting with `chatgpt`. Storage, per-Being selection, request budgets, the CLI `plan` commands and Friday Chat settings only use the plugin's metadata (`id`, `label`, `title`, `description`, `origin`, `limits`) and methods (`begin`, `expires`, `token`, `refresh`, `models`, `provider`). A provider owns its authorization callback, credential shape, model list and the `ModelProvider` it builds from an access token.
+
+`openLocalPlans(home, now, transport, providers)` and `openLibrary(home, env, cwd, lane, providers)` accept an extra provider list for an embedded host. Each account and selection is keyed by provider ID in `~/.friday/being/plans.sqlite`, so several providers can be connected side by side. Only owner-initiated direct conversations spend a selected account; `purpose` requests such as condensing use the configured model instead. A provider's `limits` bound each account per turn and per UTC day, and the host reports `plan_budget` rather than falling back to another provider.
+
 ## Install a runtime plugin
 
 An application can pass a list of `BeingPlugin` objects to `listenRuntime`. A command-line installation can set `FRIDAY_BEING_PLUGINS` to a JSON array of absolute `file:` URLs before the runtime starts. Each module exports `createPlugins({ home, env })` and returns its extensions.
