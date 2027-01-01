@@ -178,13 +178,16 @@ test('after an interrupted turn the CLI can spend the remaining allowance withou
 })
 test('chat stays open after a gateway failure and shows the available balance', async () => {
   const { run, transport } = session()
-  transport.mockRejectedValueOnce(new Error('unreachable'))
+  transport
+    .mockRejectedValueOnce(new Error('unreachable'))
+    .mockRejectedValueOnce(new Error('unreachable'))
+    .mockRejectedValueOnce(new Error('unreachable'))
   const result = await run([], env, 'first\nsecond\n/exit\n')
   expect(result.output).toContain('unlimited')
   expect(result.output).toContain('transport_error')
   expect(result.output).toContain('ready')
   expect(result.code).toBe(0)
-  expect(transport).toHaveBeenCalledTimes(2)
+  expect(transport).toHaveBeenCalledTimes(4)
 })
 test('owner controls work offline and invalid commands are rejected', async () => {
   const { run, transport } = session()
@@ -422,7 +425,11 @@ test('chat controls rate only the delivered turn, correct a rating and rest with
 })
 test('ratings stick to the host domain and an interrupted turn clears the previous target', async () => {
   const { run, transport } = session()
-  transport.mockResolvedValueOnce(reply('ready')).mockRejectedValueOnce(new Error('gone'))
+  transport
+    .mockResolvedValueOnce(reply('ready'))
+    .mockRejectedValueOnce(new Error('gone'))
+    .mockRejectedValueOnce(new Error('gone'))
+    .mockRejectedValueOnce(new Error('gone'))
   const scoped = { ...env, FRIDAY_BEING_DOMAIN: 'design' }
   const result = await run(
     [],
@@ -431,7 +438,7 @@ test('ratings stick to the host domain and an interrupted turn clears the previo
   )
   expect(result.output).toContain('No delivered reply')
   expect(result.output).toContain('/feedback good|bad|clear')
-  expect(transport).toHaveBeenCalledTimes(2)
+  expect(transport).toHaveBeenCalledTimes(4)
   expect(JSON.parse((await run(['psyche'], scoped)).output).preferences.direct).toBe(0.4)
   expect(JSON.parse((await run(['psyche'], {})).output).preferences.direct).toBe(0)
 })

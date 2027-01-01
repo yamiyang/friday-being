@@ -341,6 +341,24 @@ test('a broken local IPC peer can time out on either side and release its descri
     bad.close()
   }
 })
+test('an IPC peer that disconnects before its reply hits the server socket error path', async () => {
+  const { dir, transport } = setup()
+  const service = await client.listenRuntime(dir, {}, transport)
+  const file = join(dir, '.friday', 'being', 'r.sock')
+  const destroy = vi.spyOn(Socket.prototype, 'destroy')
+  try {
+    const socket = createConnection(file)
+    await once(socket, 'connect')
+    socket.destroy()
+    await once(socket, 'close')
+    await vi.waitFor(() =>
+      expect(destroy.mock.contexts.some((context) => context !== socket)).toBe(true),
+    )
+  } finally {
+    destroy.mockRestore()
+    await service.close()
+  }
+})
 test('invalid model, mismatched identity, evicted cursors and failed calls preserve the original result', async () => {
   const { open, input, task, transport } = setup()
   const rt = open()
@@ -559,8 +577,12 @@ test('the journal distinguishes rejected HTTP attempts, received headers and a l
       { id: 1, httpStatus: 429 },
       { id: 2, httpStatus: 200 },
     ])
-    expect(restarted.read(lost, 0)?.attempts).toEqual([{ id: 3, httpStatus: null }])
-    expect(transport).toHaveBeenCalledTimes(3)
+    expect(restarted.read(lost, 0)?.attempts).toEqual([
+      { id: 3, httpStatus: null },
+      { id: 4, httpStatus: null },
+      { id: 5, httpStatus: null },
+    ])
+    expect(transport).toHaveBeenCalledTimes(5)
     restarted.forget(input.name, input.session)
   } finally {
     await restarted.close()
