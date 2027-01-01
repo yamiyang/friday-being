@@ -102,7 +102,7 @@ These commands run locally. No model call is needed. Set `FRIDAY_BEING_DOMAIN` t
 
 ## Embed Being in a chat service
 
-[Friday Chat](https://github.com/yamiyang/friday-chat) uses the personal [client API](host.md#personal-client) from this package. It forwards the owner’s message and decisions, displays native events and stores transcripts. For a separate application that owns its own journal, use the lower-level hosted session API.
+[Friday Chat](https://github.com/yamiyang/friday) uses the personal [client API](host.md#personal-client) from this package. It forwards the owner’s message and decisions, displays native events and stores transcripts. For a separate application that owns its own journal, use the lower-level hosted session API.
 
 ```ts
 const session = createBeingSession(options, journal)
