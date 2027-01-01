@@ -21,7 +21,9 @@ Ask _“How are you feeling?”_ The model can call `introspect` for a brief des
 
 ## Quick start
 
-After the first [npm prerelease](docs/releasing.md), install **one** of these packages. Until then, use the build instructions below.
+Install the [preview](docs/releasing.md) from npm with **one** of these names. Use Node.js 22.18 or later.
+
+[`friday-being`](https://www.npmjs.com/package/friday-being) · [`@kinyo/being`](https://www.npmjs.com/package/@kinyo/being)
 
 ```sh
 npm install -g friday-being@next
@@ -31,7 +33,9 @@ npm install -g @kinyo/being@next
 
 Both install `friday-being`. The `friday-being` package forwards to the same version of `@kinyo/being`. Both names expose the same runtime and `/client` API. Remove the previous global package before switching names to avoid a command conflict.
 
-Use Node.js 22.23.2 and pnpm 11.20.0. Being reads your Friday provider profile. For a new setup, set `FRIDAY_BASE_URL`, `FRIDAY_MODEL`, and `FRIDAY_API_KEY` for an OpenAI-compatible model with tool support.
+Start with `friday-being`. Being reads your Friday provider profile. For a new setup, set `FRIDAY_BASE_URL`, `FRIDAY_MODEL`, and `FRIDAY_API_KEY` for an OpenAI-compatible model with tool support.
+
+To run from source, use Node.js 22.23.2 and pnpm 11.20.0.
 
 ```sh
 git clone https://github.com/yamiyang/friday-being.git

@@ -113,7 +113,7 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ## Install the terminal command
 
-After the first [npm prerelease](releasing.md), install either `friday-being@next` or `@kinyo/being@next` globally. Both provide the same command. To install the self-contained archive from source:
+For the [npm preview](releasing.md), install either `friday-being@next` or `@kinyo/being@next` globally. Both provide the same command. To install the self-contained archive from source:
 
 ```sh
 pnpm pack:cli
