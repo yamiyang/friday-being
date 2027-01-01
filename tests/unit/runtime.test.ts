@@ -559,8 +559,12 @@ test('the journal distinguishes rejected HTTP attempts, received headers and a l
       { id: 1, httpStatus: 429 },
       { id: 2, httpStatus: 200 },
     ])
-    expect(restarted.read(lost, 0)?.attempts).toEqual([{ id: 3, httpStatus: null }])
-    expect(transport).toHaveBeenCalledTimes(3)
+    expect(restarted.read(lost, 0)?.attempts).toEqual([
+      { id: 3, httpStatus: null },
+      { id: 4, httpStatus: null },
+      { id: 5, httpStatus: null },
+    ])
+    expect(transport).toHaveBeenCalledTimes(5)
     restarted.forget(input.name, input.session)
   } finally {
     await restarted.close()

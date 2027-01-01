@@ -740,10 +740,14 @@ test('a turn may take 999 minutes, then an unanswered approval ends with an expl
 test('a silent model and an endless one both end with an explanation and no help from the client', async () => {
   const { library, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
   const p = library.open(identity, { ...model, transport, stream: true, timeoutMs: 50 })
-  transport.mockImplementationOnce(() => new Promise(() => {}))
+  transport
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockImplementationOnce(() => new Promise(() => {}))
   expect(await p.send('one', '你好', vi.fn(), signal)).toEqual(
     failure('PROVIDER_TIMEOUT', /^模型服务响应超时/),
   )
+  expect(transport).toHaveBeenCalledTimes(3)
   const chunk = new TextEncoder().encode(
     'data: ' + JSON.stringify({ choices: [{ delta: { content: 'x'.repeat(300000) } }] }) + '\n\n',
   )
