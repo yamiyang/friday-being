@@ -1,3 +1,4 @@
+import { online, type ChannelAdapter } from './online.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolFailure, type ToolContext, type HostTool } from 'fridai-sdk'
 import type { Social } from './social.js'
@@ -16,6 +17,7 @@ export interface Submission extends TurnKey {
   identity: Identity
   model: Omit<Provider, 'transport'>
   message: string
+  device?: string
   cwd: string
   localExec?: boolean
   criticTokens?: number
@@ -129,6 +131,7 @@ export function runtimeFactory(library: typeof openLibrary) {
     home: string,
     env: NodeJS.ProcessEnv,
     transport: NonNullable<Provider['transport']>,
+    adapter?: ChannelAdapter,
   ) {
     const db = journal(home)
     // Async reviews can outlive their turn. Attribute requests to the originating
@@ -154,6 +157,33 @@ export function runtimeFactory(library: typeof openLibrary) {
       retirements.add(done)
       void done.then(() => retirements.delete(done))
     }
+    const lanes = new Map<string, { tail: Promise<unknown> }>()
+    function workspace(
+      {
+        identity: { name },
+        cwd,
+        localExec,
+        criticTokens,
+      }: Pick<Submission, 'identity' | 'cwd' | 'localExec' | 'criticTokens'>,
+      noBody?: boolean,
+    ) {
+      const lane = lanes.get(name) ?? { tail: Promise.resolve() }
+      lanes.set(name, lane)
+      return library(
+        home,
+        {
+          ...env,
+          FRIDAY_BEING_CRITIC_TOKENS: String(
+            Math.min(Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192), criticTokens ?? 8192),
+          ),
+          FRIDAY_LOCAL_EXEC: localExec === false ? '0' : env.FRIDAY_LOCAL_EXEC,
+          FRIDAY_BEING_BODY: noBody ? 'none' : env.FRIDAY_BEING_BODY,
+        },
+        cwd,
+        lane,
+      )
+    }
+    const channels = online(adapter, transport, (entry) => workspace(entry, entry.noBody))
     function resident({ name, cwd, identity, mode, model, localExec, criticTokens }: Submission) {
       const ceiling = Math.min(Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192), criticTokens ?? 8192)
       const binding = digest(
@@ -172,15 +202,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       )
       const old = residents.get(name)
       if (old?.binding === binding) return old.actor
-      const store = library(
-        home,
-        {
-          ...env,
-          FRIDAY_BEING_CRITIC_TOKENS: String(ceiling),
-          FRIDAY_LOCAL_EXEC: localExec === false ? '0' : env.FRIDAY_LOCAL_EXEC,
-        },
-        cwd,
-      )
+      const store = workspace({ identity, cwd, localExec, criticTokens })
       try {
         const actor = store.open(identity, { ...model, transport: request }, mode)
         if (old) retire(old)
@@ -289,7 +311,7 @@ export function runtimeFactory(library: typeof openLibrary) {
               emit,
               stop.signal,
               id,
-              input.channel && proxy(live, input.channel),
+              input.channel ? proxy(live, input.channel) : channels.channel(name, input.device),
             )
           } catch {
             reply = failed('RUN_FAILED')
@@ -311,7 +333,8 @@ export function runtimeFactory(library: typeof openLibrary) {
       return live.done
     }
     return {
-      busy: () => active.size > 0,
+      channels,
+      busy: () => active.size > 0 || channels.busy(),
       submit,
       read,
       recent(name: string) {
@@ -366,7 +389,8 @@ export function runtimeFactory(library: typeof openLibrary) {
         const store = library(home, env)
         try {
           for (const identity of store.list())
-            if (!active.has(identity.name)) store.open(identity).tick()
+            if (!active.has(identity.name) && !channels.receiving(identity.name))
+              store.open(identity).tick()
         } finally {
           store.close()
         }
@@ -374,6 +398,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       async close() {
         for (const entry of active.values()) entry.stop.abort()
         await Promise.all([...active.values()].map((entry) => entry.done))
+        await channels.close()
         for (const current of residents.values()) retire(current)
         await Promise.all(retirements)
         db.close()

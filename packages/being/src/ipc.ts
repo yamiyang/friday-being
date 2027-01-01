@@ -1,3 +1,4 @@
+import type { ChannelSync, ChannelAdapter } from './online.js'
 import type { Social } from './social.js'
 import { randomUUID } from 'node:crypto'
 import { createConnection, createServer } from 'node:net'
@@ -8,6 +9,9 @@ import { privateRoot, type Submission, type TurnKey } from './runtime.js'
 import type { openRuntime, Event, Reply, Provider } from './client.js'
 type Runtime = ReturnType<typeof openRuntime>
 type Control =
+  | ChannelSync
+  | { op: 'hasChannels' }
+  | { op: 'relay'; path: string }
   | { op: 'ping' }
   | { op: 'shutdown' }
   | { op: 'recent'; name: string }
@@ -18,13 +22,17 @@ type Control =
   | { op: 'approve'; task: TurnKey; id: string; allow: boolean }
   | { op: 'resolve'; task: TurnKey; note: string }
   | { op: 'forget'; name: string; session: string }
-type Response<T extends Control> = T extends { op: 'read' }
-  ? NonNullable<ReturnType<Runtime['read']>> | null
-  : T extends { op: 'recent' }
-    ? ReturnType<Runtime['recent']>
-    : T extends { op: 'ping' }
-      ? string
-      : boolean
+type Response<T extends Control> = T extends ChannelSync
+  ? Awaited<ReturnType<Runtime['channels']['sync']>>
+  : T extends { op: 'relay' }
+    ? string
+    : T extends { op: 'read' }
+      ? NonNullable<ReturnType<Runtime['read']>> | null
+      : T extends { op: 'recent' }
+        ? ReturnType<Runtime['recent']>
+        : T extends { op: 'ping' }
+          ? string
+          : boolean
 const protocol = 'being/1'
 function path(home: string) {
   const file = join(privateRoot(home), 'r.sock')
@@ -35,6 +43,12 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
   const { version, command: c } = JSON.parse(request) as { version: string; command: Control }
   if (version !== protocol) throw Error('INCOMPATIBLE_RUNTIME')
   switch (c.op) {
+    case 'hasChannels':
+      return rt.channels.available
+    case 'relay':
+      return rt.channels.relay(c.path)
+    case 'channels':
+      return rt.channels.sync(c)
     case 'shutdown':
       if (rt.busy()) return false
       shutdown()
@@ -68,9 +82,10 @@ export function listener(open: typeof openRuntime) {
     home: string,
     env: NodeJS.ProcessEnv,
     transport: NonNullable<Provider['transport']>,
+    adapter?: ChannelAdapter,
   ) {
     const file = path(home)
-    const rt = open(home, env, transport)
+    const rt = open(home, env, transport, adapter)
     const server = createServer({ allowHalfOpen: true }, (socket) => {
       let data = ''
       socket.setTimeout(5000, () => socket.destroy())
@@ -81,9 +96,9 @@ export function listener(open: typeof openRuntime) {
           data += chunk
           if (data.length > 2 ** 21) socket.destroy()
         })
-        .once('end', () => {
+        .once('end', async () => {
           try {
-            socket.end(JSON.stringify({ value: dispatch(rt, data, close) }))
+            socket.end(JSON.stringify({ value: await dispatch(rt, data, close) }))
           } catch (error) {
             socket.end(
               JSON.stringify({ error: error instanceof Error ? error.message : 'BAD_REQUEST' }),

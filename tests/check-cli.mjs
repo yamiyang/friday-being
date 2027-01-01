@@ -30,6 +30,13 @@ try {
     archive,
   ])
   assert.match(run(cli, ['--help']), /chat/)
+  // The terminal can be first to start a service shared with the installed desktop client.
+  const plugin = join(cwd, 'lib/node_modules/fridai-chat/dist')
+  mkdirSync(plugin, { recursive: true })
+  writeFileSync(
+    join(plugin, 'channel.mjs'),
+    "export const createAdapter=()=>({relay:async()=> 'fixture',close:async()=>{}})",
+  )
   const profile = join(cwd, '.friday')
   mkdirSync(profile, { recursive: true })
   writeFileSync(
@@ -121,6 +128,8 @@ try {
   assert.equal(JSON.parse(run(cli, ['life'])).phase, 'awake')
   assert.equal(run(cli, ['run', 'recall']).trim(), 'found')
   assert.equal(JSON.parse(run(cli, ['turns'])).length, 2)
+  const { runtimeClient } = await import(join(cwd, 'lib/node_modules/friday-being/dist/client.js'))
+  assert.equal(await runtimeClient(cwd).call({ op: 'relay', path: cwd }), 'fixture')
   assert.equal(JSON.parse(run(cli, ['status'])).interactive, null)
   assert.match(run(cli, ['memory']), /favorite-color/)
   const continued = run(cli, ['chat'], 'interrupt\nnext\n/exit\n')

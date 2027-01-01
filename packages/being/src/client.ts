@@ -68,7 +68,12 @@ export type Reply =
 export function validateProvider(provider: Provider) {
   openAICompatible(provider)
 }
-export function openLibrary(home: string, env: NodeJS.ProcessEnv, cwd = resolve('.')) {
+export function openLibrary(
+  home: string,
+  env: NodeJS.ProcessEnv,
+  cwd = resolve('.'),
+  sharedLane?: { tail: Promise<unknown> },
+) {
   const root = join(home, '.friday', 'being')
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const file = join(root, 'memory.sqlite')
@@ -103,6 +108,7 @@ export function openLibrary(home: string, env: NodeJS.ProcessEnv, cwd = resolve(
         config,
         (verify) => personalBodies(home, env, cwd, Date.now, { verify }),
         mode,
+        sharedLane,
       ),
     close: () => {
       for (const release of resources) void release()
@@ -176,6 +182,7 @@ function connectBeing(
   config: Provider | undefined,
   lend: (verify: VerifyOwner) => BodyTransfers,
   mode?: string,
+  lane = { tail: Promise.resolve() as Promise<unknown> },
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const reviewer =
@@ -242,12 +249,11 @@ function connectBeing(
   }
   const actor = config && openAICompatible({ ...config, retryRejected: true, allowTextStop: true })
   // The owner and the contacts share one Being, so their turns run one after another.
-  let lane: Promise<unknown> = Promise.resolve()
   let own = false
   let guest = false
   function alone<T>(work: () => Promise<T>): Promise<T> {
-    const result = lane.then(work)
-    lane = result.catch(() => {})
+    const result = lane.tail.then(work)
+    lane.tail = result.catch(() => {})
     return result
   }
   const busy = () => own || (!guest && person.balance().pending !== null)
@@ -467,6 +473,9 @@ function connectBeing(
       await Promise.all([released, person.drain()])
     },
     busy,
+    get receiving() {
+      return guest
+    },
     viewing: (session: string) => current === session,
   }
 }
@@ -477,3 +486,5 @@ export type { Submission, TurnKey } from './runtime.js'
 import { listener } from './ipc.js'
 export { runtimeClient, ensureRuntime } from './ipc.js'
 export const listenRuntime = listener(openRuntime)
+
+export type { ChannelAdapter, ChannelSync } from './online.js'

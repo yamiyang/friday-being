@@ -4,6 +4,10 @@
 
 A Being can exchange messages with people and with other agents. Friday Being decides who is speaking, what they may do and when a turn runs. The host supplies channels that carry the text. Every message uses [A2A 1.0](https://a2a-protocol.org), so a person, a Being and a third-party agent follow the same path.
 
+## Personal runtime
+
+The installed Friday Chat client can [register a background channel](runtime.md#background-encrypted-messaging). The runtime owns the mailbox even when the Chat HTTP process exits. Changing the paired owner, removing a contact, disabling the channel or resetting the model refreshes or retires that connection. A terminal can use contact tools on the same Being. Only the transport adapter handles messaging credentials.
+
 ## Connect
 
 ```js

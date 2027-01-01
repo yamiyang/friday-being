@@ -569,3 +569,169 @@ test('the journal distinguishes rejected HTTP attempts, received headers and a l
   expect(journal.prepare('SELECT * FROM attempts_v1').all()).toEqual([])
   journal.close()
 })
+
+test('a native channel stays live without a submitting client, refreshes once and revokes on disconnect', async () => {
+  const { dir, input, transport } = setup()
+  transport.mockImplementation(async () => answer('from Rio'))
+  let port!: client.ChannelPort
+  const stop = vi.fn()
+  const adapter = {
+    relay: vi.fn(async () => 'ws://127.0.0.1:7447/relay'),
+    open: vi.fn(
+      (): client.ConnectOptions => ({
+        self: 'rio',
+        owner: 'owner',
+        contacts: () => [
+          { id: 'owner', kind: 'human', name: 'Owner', owner: true, channel: 'chat' },
+        ],
+        channels: [
+          {
+            name: 'chat',
+            endToEnd: true,
+            start(value) {
+              port = value
+              return stop
+            },
+            async *call() {},
+          },
+        ],
+      }),
+    ),
+    close: vi.fn(),
+  }
+  const rt = await client.listenRuntime(dir, {}, transport, adapter)
+  const ipc = client.runtimeClient(dir)
+  const entry = { identity, model, cwd: dir, noBody: true, config: { key: 'synthetic-secret' } }
+  const sync = { op: 'channels', scope: 'desktop', owner: 'device', entries: [entry] } as const
+  try {
+    expect(await ipc.call({ op: 'hasChannels' })).toBe(true)
+    expect(await ipc.call({ op: 'relay', path: dir })).toBe('ws://127.0.0.1:7447/relay')
+    for (let i = 0; i < 2; i++)
+      expect(await ipc.call(sync)).toMatchObject([
+        { name: 'Rio', uncertain: [], tools: expect.arrayContaining(['contact.send']) },
+      ])
+    expect(adapter.open).toHaveBeenCalledOnce()
+    expect(transport).not.toHaveBeenCalled()
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'SendMessage',
+      id: 1,
+      params: {
+        message: { role: 'ROLE_USER', messageId: 'msg', parts: [{ text: 'private hello' }] },
+      },
+    })
+    expect(await port.receive('owner', body, '1.0')).toContain('from Rio')
+    expect(await port.receive('owner', body, '1.0')).toContain('from Rio')
+    expect(transport).toHaveBeenCalledOnce()
+    expect(String(transport.mock.calls[0]![1]!.body)).not.toContain('fs_write')
+    await ipc.send(input, vi.fn(), new AbortController().signal)
+    expect(String(transport.mock.calls[1]![1]!.body)).toContain('contact_send')
+    await ipc.call({ ...sync, entries: [] })
+    expect(stop).toHaveBeenCalledOnce()
+    await ipc.send({ ...input, id: 'after' }, vi.fn(), new AbortController().signal)
+    expect(String(transport.mock.calls[2]![1]!.body)).not.toContain('contact_send')
+    await ipc.call(sync)
+    await ipc.call({ ...sync, owner: 'other-device' })
+    expect(stop).toHaveBeenCalledTimes(2)
+    for (const device of ['device', 'other-device']) {
+      await ipc.send({ ...input, id: device, device }, vi.fn(), new AbortController().signal)
+      expect(String(transport.mock.calls.at(-1)![1]!.body).includes('contact_send')).toBe(
+        device === 'other-device',
+      )
+    }
+    await expect(ipc.call({ ...sync, scope: 'other' })).rejects.toThrow('ALREADY_CONNECTED')
+    await expect(
+      ipc.call({
+        ...sync,
+        owner: 'other-device',
+        settle: { name: 'Rio', contact: 'nobody', task: 'none', succeeded: false, text: 'no' },
+      }),
+    ).rejects.toThrow()
+    await expect(
+      ipc.call({ ...sync, entries: [{ ...entry, model: { ...model, apiKey: '' } }] }),
+    ).rejects.toThrow()
+    await ipc.call(sync)
+  } finally {
+    await rt.close()
+  }
+  expect(adapter.close).toHaveBeenCalledOnce()
+  expect(stop).toHaveBeenCalledTimes(4)
+  expect(readFileSync(join(dir, '.friday', 'being', 'runtime.sqlite'), 'latin1')).not.toContain(
+    'synthetic-secret',
+  )
+})
+
+test('a runtime with no channel plugin reports unavailable without accepting secrets', async () => {
+  const { dir, transport } = setup()
+  const rt = await client.listenRuntime(dir, {}, transport)
+  try {
+    const ipc = client.runtimeClient(dir)
+    expect(await ipc.call({ op: 'hasChannels' })).toBe(false)
+    await expect(ipc.call({ op: 'relay', path: dir })).rejects.toThrow('NO_CHANNEL_ADAPTER')
+    await expect(
+      ipc.call({ op: 'channels', scope: 'one', owner: 'two', entries: [] }),
+    ).rejects.toThrow('NO_CHANNEL_ADAPTER')
+  } finally {
+    await rt.close()
+  }
+})
+
+test('an encrypted incoming turn protects its lane from idle shutdown', async () => {
+  const { dir, transport } = setup()
+  let release!: (response: Response) => void
+  transport.mockImplementationOnce(
+    () =>
+      new Promise((r) => {
+        release = r
+      }),
+  )
+  let port!: client.ChannelPort
+  const stop = vi.fn()
+  const adapter: client.ChannelAdapter = {
+    relay: vi.fn(),
+    close: vi.fn(),
+    open: () => ({
+      self: 'rio',
+      contacts: () => [{ id: 'peer', name: 'Peer', kind: 'human', channel: 'chat' }],
+      channels: [
+        {
+          name: 'chat',
+          endToEnd: true,
+          start(own) {
+            port = own
+            return stop
+          },
+          async *call() {},
+        },
+      ],
+    }),
+  }
+  const rt = await client.listenRuntime(dir, {}, transport, adapter)
+  const ipc = client.runtimeClient(dir)
+  try {
+    await ipc.call({
+      op: 'channels',
+      scope: 'd',
+      owner: 'o',
+      entries: [{ identity, model, cwd: dir, config: {} }],
+    })
+    const pending = port.receive(
+      'peer',
+      JSON.stringify({
+        id: 1,
+        jsonrpc: '2.0',
+        method: 'SendMessage',
+        params: { message: { role: 'ROLE_USER', messageId: 'msg', parts: [{ text: 'hello' }] } },
+      }),
+      '1.0',
+    )
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce())
+    const shutdown = await ipc.call({ op: 'shutdown' })
+    release(answer('received'))
+    await pending
+    expect(shutdown).toBe(false)
+    expect(await ipc.call({ op: 'shutdown' })).toBe(true)
+  } finally {
+    await rt.close()
+  }
+})

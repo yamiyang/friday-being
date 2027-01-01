@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
@@ -12,7 +13,14 @@ const args = process.argv.slice(2)
 const home = homedir()
 if (args.length === 1 && args[0] === 'serve') {
   try {
-    const server = await listenRuntime(home, process.env, fetch)
+    // Only load the adjacent bundled plugin or the sibling global installation.
+    // Never resolve code from a workspace, a message or an IPC-provided path.
+    const location = new URL(import.meta.url)
+    const module = location.pathname.endsWith('/node_modules/friday-being/bin/friday-being.mjs')
+      ? new URL('../../fridai-chat/dist/channel.mjs', location)
+      : new URL('./channel.mjs', location)
+    const adapter = existsSync(module) ? (await import(module.href)).createAdapter() : undefined
+    const server = await listenRuntime(home, process.env, fetch, adapter)
     const close = () => void server.close()
     process.once('SIGTERM', close)
     process.once('SIGINT', close)

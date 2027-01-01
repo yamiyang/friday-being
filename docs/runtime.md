@@ -33,4 +33,10 @@ The directory `~/.friday/being` is owner-only. The local socket `r.sock` and jou
 
 The trusted launcher supplies the working directory, provider and Body mode for each submission. The resident host and the client can each restrict workspace access and cap Critic spending. Set `FRIDAY_BEING_CRITIC_TOKENS=0` to disable reviews. The initial service environment governs other defaults including time zone and context size. The one-minute clock checks idle individuals without model calls.
 
-Personal Chat retains browser pairing, encrypted contact transport and channel keys. Contact delivery still needs its connected host. A detached reader cannot claim a delivery a second time. A running local clock alone does not make a Being reachable over a relay.
+## Background encrypted messaging
+
+After the owner pairs Chat and brings an individual online, the desktop client hands the unlocked Being connection to the personal runtime. The runtime loads a channel adapter from the installed Friday Chat package. It can run a loopback relay or use an explicitly configured shared relay. A channel uses the native Being contact policy, model, execution lane and Body approvals. The adapter handles encryption and delivery. The browser keeps its own signing key.
+
+Closing a tab, exiting Chat or ending a terminal session leaves the individual online. New messages can incur model charges. Use the contacts panel to disconnect one individual, or run `friday-being shutdown` when idle to close the local runtime. The runtime keeps unlocked provider and channel credentials in memory. After it stops, open the paired Chat profile to unlock channels again. No private key is written to the runtime journal.
+
+The plugin loads from the companion distribution beside the bundled worker or a sibling global installation of `fridai-chat`. Install both CLIs under the same Node prefix. Restart an older runtime before using a new plugin. The embedded client remains available for hosts with their own channel lifecycle.
