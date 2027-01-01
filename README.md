@@ -1,7 +1,7 @@
 <div align="center">
   <h1>Friday Being</h1>
   <p><strong>Give an agent a life beyond a single conversation.</strong></p>
-  <p><a href="https://github.com/yamiyang/friday">Friday Harness</a> &nbsp;·&nbsp; <strong>Friday Being</strong> &nbsp;·&nbsp; <a href="https://github.com/yamiyang/friday-chat">Friday Chat</a></p>
+  <p><a href="https://github.com/yamiyang/friday-harness">Friday Harness</a> &nbsp;·&nbsp; <strong>Friday Being</strong> &nbsp;·&nbsp; <a href="https://github.com/yamiyang/friday">Friday Chat</a></p>
   <p><a href="https://github.com/yamiyang/friday-being/actions/workflows/core.yml"><img src="https://github.com/yamiyang/friday-being/actions/workflows/core.yml/badge.svg?branch=main" alt="Build and tests on main"></a></p>
 </div>
 
@@ -52,7 +52,7 @@ Type `/psyche` to inspect the next turn, `/critic` to see review costs, or `/exi
 
 ## The Friday ecosystem
 
-[Friday Harness](https://github.com/yamiyang/friday) executes each task. **Friday Being** carries experience between tasks. [Friday Chat](https://github.com/yamiyang/friday-chat) lets you talk to several agents and inspect their memories in a browser.
+[Friday Harness](https://github.com/yamiyang/friday-harness) executes each task. **Friday Being** carries experience between tasks. [Friday Chat](https://github.com/yamiyang/friday) lets you talk to several agents and inspect their memories in a browser.
 
 The personal edition of Chat imports `@kinyo/being/client`. It shares the CLI’s local identities, memories, budgets and [workspace policy](docs/cli.md#shared-localbody). An online Being can exchange [encrypted messages](docs/contacts.md) even after Chat exits. Each session gets its own authorization. Chat stores transcripts separately and forwards decisions to Being.
 
