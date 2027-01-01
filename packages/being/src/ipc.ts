@@ -1,3 +1,4 @@
+import type { BeingPlugin } from './plugins.js'
 import type { Vault } from './vault.js'
 import type { ChannelSync, ChannelAdapter } from './online.js'
 import type { Social } from './social.js'
@@ -88,11 +89,11 @@ export function listener(open: typeof openRuntime) {
     home: string,
     env: NodeJS.ProcessEnv,
     transport: NonNullable<Provider['transport']>,
-    adapter?: ChannelAdapter,
+    plugins?: ChannelAdapter | readonly BeingPlugin[],
     vault?: Vault,
   ) {
     const file = path(home)
-    const rt = open(home, env, transport, adapter, vault)
+    const rt = open(home, env, transport, plugins, vault)
     const server = createServer({ allowHalfOpen: true }, (socket) => {
       let data = ''
       socket.setTimeout(5000, () => socket.destroy())

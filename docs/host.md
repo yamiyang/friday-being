@@ -148,3 +148,33 @@ Use `fund(amount)` to add interactive capacity when a finite allowance is config
 ## Why this shape
 
 A SQLite transaction can cover a correction, deduplication and the source revision together. An indexed header table avoids loading all evidence into each prompt. A separate graph service or vector database would add a deployment dependency before there is recall or latency evidence for it. Revisit the store when ranking every visible header or serializing local writers becomes measurable overhead. Multi-host work requires fencing and durable action receipts. The current guard against settling a live request is process-local.
+
+## Install a runtime plugin
+
+An application can pass a list of `BeingPlugin` objects to `listenRuntime`. A command-line installation can set `FRIDAY_BEING_PLUGINS` to a JSON array of absolute `file:` URLs before the runtime starts. Each module exports `createPlugins({ home, env })` and returns its extensions.
+
+```js
+export function createPlugins() {
+  return [{
+    id: 'example.clock',
+    tools() {
+      return {
+        name: 'clock',
+        version: '1',
+        tools: [{
+          name: 'clock.read',
+          description: 'Read the current time.',
+          fields: [],
+          write: false,
+          approval: false,
+          execute: () => new Date().toISOString(),
+        }],
+      }
+    },
+  }]
+}
+```
+
+`tools` runs for each owner turn. Its context identifies the Being and, when present, the host's authenticated device binding. Hosted extensions should use both when selecting data to expose. Peer turns receive their own restricted capabilities. Register a channel adapter through the same plugin contract to attach message transports. An optional `close` hook releases resources when the runtime shuts down.
+
+Plugin modules are executable Node.js code selected by the local operator. The paired application and model cannot load modules through messages or the runtime socket. Restart the runtime after changing its plugin configuration.

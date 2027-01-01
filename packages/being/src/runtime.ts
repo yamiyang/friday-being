@@ -1,4 +1,5 @@
 import { enrollment, type Vault } from './vault.js'
+import { pluginRegistry, type BeingPlugin } from './plugins.js'
 import { online, type ChannelAdapter } from './online.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolFailure, type ToolContext, type HostTool } from '@kinyo/harness'
@@ -132,9 +133,10 @@ export function runtimeFactory(library: typeof openLibrary) {
     home: string,
     env: NodeJS.ProcessEnv,
     transport: NonNullable<Provider['transport']>,
-    adapter?: ChannelAdapter,
+    extensions?: ChannelAdapter | readonly BeingPlugin[],
     vault?: Vault,
   ) {
+    const plugins = pluginRegistry(extensions)
     const db = journal(home)
     // Async reviews can outlive their turn. Attribute requests to the originating
     // turn even if a new submission has since occupied this individual's lane.
@@ -186,7 +188,13 @@ export function runtimeFactory(library: typeof openLibrary) {
       )
     }
     const saved = enrollment(db, vault)
-    const channels = online(adapter, transport, (entry) => workspace(entry, entry.noBody), saved)
+    const channels = online(
+      plugins.channel,
+      transport,
+      (entry) => workspace(entry, entry.noBody),
+      saved,
+      plugins.tools,
+    )
     function resident({ name, cwd, identity, mode, model, localExec, criticTokens }: Submission) {
       const ceiling = Math.min(Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192), criticTokens ?? 8192)
       const binding = digest(
@@ -317,6 +325,7 @@ export function runtimeFactory(library: typeof openLibrary) {
               stop.signal,
               id,
               input.channel ? proxy(live, input.channel) : channels.channel(name, input.device),
+              plugins.tools({ name, device: input.device ?? channels.owner(name) }),
             )
           } catch {
             reply = failed('RUN_FAILED')
@@ -406,6 +415,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         await channels.close()
         for (const current of residents.values()) retire(current)
         await Promise.all(retirements)
+        await plugins.close()
         db.close()
       },
     }

@@ -1,3 +1,4 @@
+import type { pluginRegistry } from './plugins.js'
 import type { enrollment } from './vault.js'
 import type { Connection, ConnectOptions, openLibrary, Provider } from './client.js'
 import type { Submission } from './runtime.js'
@@ -37,6 +38,7 @@ export function online(
   transport: NonNullable<Provider['transport']>,
   store: (entry: Entry) => Store,
   saved: ReturnType<typeof enrollment>,
+  tools: ReturnType<typeof pluginRegistry>['tools'],
 ) {
   const links = new Map<string, Link>()
   let tail: Promise<unknown> = Promise.resolve()
@@ -66,7 +68,10 @@ export function online(
         try {
           const actor = library.open(entry.identity, { ...entry.model, transport })
           const options = await host.open(entry.config)
-          const connection = await actor.connect(options)
+          const connection = await actor.connect({
+            ...options,
+            ownerTools: () => tools({ name, device: owner }),
+          })
           link = {
             relayReady: options.relayReady,
             entry,
@@ -130,6 +135,7 @@ export function online(
       tail = result.catch(() => {})
       return result
     },
+    owner: (name: string) => links.get(name)?.owner,
     channel(name: string, device?: string) {
       const link = links.get(name)
       if (link && (!device || device === link.owner)) return link.actor.channel

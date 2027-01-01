@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { osVault, listenRuntime, runtimeClient, ensureRuntime } from '../dist/client.js'
-import { pluginLocations } from '../dist/plugins.js'
+import { loadPlugins } from '../dist/plugins.js'
 import { main } from '../dist/cli.js'
 
 // Let Node print pending import warnings (notably node:sqlite) before readline draws the prompt.
@@ -16,10 +16,12 @@ if (args.length === 1 && args[0] === 'serve') {
   try {
     // Only load the adjacent bundled plugin or the sibling global installation.
     // Never resolve code from a workspace, a message or an IPC-provided path.
-    const module = pluginLocations(import.meta.url)
-      .map((href) => new URL(href))
-      .find((url) => existsSync(url))
-    const adapter = module ? (await import(module.href)).createAdapter() : undefined
+    const plugins = await loadPlugins(
+      import.meta.url,
+      { home, env: process.env },
+      (href) => existsSync(new URL(href)),
+      (href) => import(href),
+    )
     const vault = osVault(process.platform, (file, args, input) =>
       execFileSync(file, args, {
         input,
@@ -28,7 +30,7 @@ if (args.length === 1 && args[0] === 'serve') {
         stdio: ['pipe', 'pipe', 'ignore'],
       }),
     )
-    const server = await listenRuntime(home, process.env, fetch, adapter, vault)
+    const server = await listenRuntime(home, process.env, fetch, plugins, vault)
     const close = () => void server.close()
     process.once('SIGTERM', close)
     process.once('SIGINT', close)

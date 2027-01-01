@@ -389,3 +389,26 @@ test('two simultaneous Body grants route only the chosen one to its bound owner'
   expect((await hear('bob', 'read locally')).text).toBe('ok')
   expect(authorize.mock.calls[0]![0]).toBe('boss')
 })
+
+test('owner sessions through a mailbox receive the attached plugin tools while peers do not', async () => {
+  const { being, transport, options, hear } = setup()
+  const execute = vi.fn(() => 'private fixture')
+  const load = vi.fn(() => [
+    {
+      name: 'fixture',
+      version: '1',
+      tools: [{ name: 'fixture.read', fields: [], write: false, approval: false, execute }],
+    },
+  ])
+  await being.connect({ ...options, ownerTools: load })
+  transport.mockResolvedValueOnce(text('peer'))
+  expect((await hear('bob', 'hello')).text).toBe('peer')
+  expect(load).not.toHaveBeenCalled()
+  expect(seen(transport, 0)).not.toContain('fixture_read')
+  transport
+    .mockResolvedValueOnce(tool({ name: 'fixture_read', args: {} }))
+    .mockResolvedValueOnce(text('owner'))
+  expect((await hear('boss', 'hello')).text).toBe('owner')
+  expect(execute).toHaveBeenCalledOnce()
+  expect(seen(transport, 2)).toContain('private fixture')
+})

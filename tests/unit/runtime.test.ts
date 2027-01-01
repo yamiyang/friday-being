@@ -879,3 +879,36 @@ test('the device is part of a durable submission even if its display name and te
     await rt.close()
   }
 })
+
+test('a startup plugin supplies a tool to a native turn with trusted context', async () => {
+  const { dir, task, input, transport } = setup()
+  const close = vi.fn()
+  const execute = vi.fn(() => 'from plugin')
+  const tools = vi.fn(() => ({
+    name: 'fixture',
+    version: '1',
+    tools: [
+      {
+        name: 'fixture.read',
+        description: 'Read fixture',
+        fields: [],
+        write: false,
+        approval: false,
+        execute,
+      },
+    ],
+  }))
+  const runtime = client.openRuntime(dir, { FRIDAY_BEING_CRITIC_TOKENS: '0' }, transport, [
+    { id: 'fixture', tools, close },
+  ])
+  transport.mockResolvedValueOnce(tool('fixture_read', {})).mockResolvedValueOnce(answer('ok'))
+  try {
+    await runtime.submit({ ...input, device: 'paired' })
+    expect(tools).toHaveBeenCalledWith({ name: 'Rio', device: 'paired' })
+    expect(execute).toHaveBeenCalledOnce()
+    expect(runtime.read(task, 0)?.reply).toMatchObject({ type: 'done', output: 'ok' })
+  } finally {
+    await runtime.close()
+  }
+  expect(close).toHaveBeenCalledOnce()
+})

@@ -12,6 +12,7 @@ import {
   openAICompatible,
   type BodyTransfers,
   type ModelProvider,
+  type ToolProvider,
   type VerifyOwner,
   type CompatibleOptions,
 } from '@kinyo/harness'
@@ -24,12 +25,21 @@ export { parseConsent, type Consent } from '@kinyo/harness'
 export interface ConnectOptions
   extends Pick<
     SocialOptions,
-    'self' | 'contacts' | 'channels' | 'sign' | 'verify' | 'peerTurnsPerDay' | 'replyWaitMs'
+    | 'self'
+    | 'contacts'
+    | 'outbound'
+    | 'channels'
+    | 'sign'
+    | 'verify'
+    | 'peerTurnsPerDay'
+    | 'replyWaitMs'
   > {
   /** The contact who owns this Being and lends it Bodies. Only this contact can consent. */
   owner?: string
   /** Named Body to authenticated signing contact. */
   bodyOwners?: Record<string, string>
+  /** Additional trusted providers for owner turns arriving through this connection. */
+  ownerTools?(): readonly ToolProvider[]
   relayReady?(): boolean
 }
 export type Connection = Pick<Social, 'uncertain' | 'settle' | 'close'>
@@ -166,14 +176,7 @@ export function explainError(code: string, request: string, acted = false) {
   return undefined
 }
 // Tools without side effects. Anything else may have changed something when a turn fails.
-const reads = new Set([
-  'fs.read',
-  'memory.read',
-  'introspect',
-  'context.recall',
-  'contact.list',
-  'contact.check',
-])
+const reads = new Set(['fs.read', 'memory.read', 'introspect', 'context.recall'])
 
 // Same owner, key, limits and review policy as the Friday Being CLI.
 // Nothing in this adapter edits a ChatInput or executes a proposed tool.
@@ -263,7 +266,12 @@ function connectBeing(
   const busy = () => own || (!guest && person.balance().pending !== null)
   let social: Social | undefined
   let disconnect: (() => Promise<void>) | undefined
-  async function connect({ owner, bodyOwners, ...options }: ConnectOptions): Promise<Connection> {
+  async function connect({
+    owner,
+    bodyOwners,
+    ownerTools,
+    ...options
+  }: ConnectOptions): Promise<Connection> {
     if (!actor) throw Error('MISSING_PROVIDER')
     if (disconnect) throw Error('CONNECTED')
     // The speaker is not the owner here, so Bodies come from a stricter set of grants.
@@ -291,6 +299,8 @@ function connectBeing(
           alone(async () => {
             guest = true
             try {
+              if (turn.audience === 'owner' && ownerTools)
+                access = { ...access, tools: [...access.tools!, ...ownerTools()] }
               const result = await person.send({ ...turn, domain }, actor, signal, access)
               if (result.status === 'unsettled') person.hold(result.event)
               return result
@@ -325,13 +335,14 @@ function connectBeing(
     signal: AbortSignal,
     event: string = randomUUID(),
     channel: Pick<Social, 'tools' | 'recipient'> | undefined = social,
+    plugins: readonly ToolProvider[] = [],
   ): Promise<Reply> {
     if (!config) throw Error('MISSING_PROVIDER')
     if (busy())
       return { type: 'error', code: 'BUSY', text: explainError('BUSY', user)!, retry: true }
     own = true
     try {
-      return await alone(() => run(session, user, emit, signal, event, channel))
+      return await alone(() => run(session, user, emit, signal, event, channel, plugins))
     } finally {
       own = false
     }
@@ -343,7 +354,14 @@ function connectBeing(
     signal: AbortSignal,
     event: string,
     channel: Pick<Social, 'tools' | 'recipient'> | undefined,
+    plugins: readonly ToolProvider[],
   ): Promise<Reply> {
+    const toolProviders = channel ? [channel.tools, ...plugins] : plugins
+    const readTools = new Set(
+      toolProviders.flatMap(({ tools }) =>
+        tools.filter((tool) => !tool.write).map(({ name }) => name),
+      ),
+    )
     let acted = false
     function fail(code: string): Reply {
       const text = explainError(code, user, acted)!
@@ -390,7 +408,7 @@ function connectBeing(
             ),
             id: action,
           })
-          open = !reads.has(name)
+          open = !reads.has(name) && !readTools.has(name)
         }
       },
       onToolResult({ name }, result, failed) {
@@ -443,7 +461,7 @@ function connectBeing(
     let access: BodyAccess | undefined
     try {
       access = person.access(session, review)
-      if (channel) access = { review, ...access, tools: [channel.tools] }
+      if (toolProviders.length) access = { review, ...access, tools: toolProviders }
     } catch {
       return fail('BODY_UNAVAILABLE')
     }
@@ -499,6 +517,8 @@ import { listener } from './ipc.js'
 export { runtimeClient, ensureRuntime } from './ipc.js'
 export const listenRuntime = listener(openRuntime)
 
+export type { BeingPlugin, PluginContext } from './plugins.js'
+export type { ToolProvider } from '@kinyo/harness'
 export type { ChannelAdapter, ChannelSync } from './online.js'
 
 export { osVault, type Vault } from './vault.js'

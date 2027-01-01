@@ -74,3 +74,7 @@ Tasks live in the Being's SQLite file. After a crash, a task that could not have
 Each contact and A2A context has its own [stored conversation](host.md#long-conversations). It continues after a restart and is condensed when it grows long. Forgetting a source erases it like every other conversation. Task results stay available to the contact who asked for them.
 
 Messages and replies are stored as plaintext on this computer, like the rest of the Being's memory.
+
+## Send to an address
+
+A channel plugin may resolve a known outgoing address when it is absent from the contact book. A resolved address can be used with `contact.send` and `contact.check`. Looking up an outgoing address grants no inbound access. The recipient still applies its own admission rules.

@@ -1032,3 +1032,30 @@ test('settlement does not disclose a result to a delegate', async () => {
   await social.settle('bob', id, true, 'secret')
   expect(output(await bob.get(id))).toEqual(['Results are private.'])
 })
+
+test('a transport can resolve a destination outside the contact list without admitting it inbound', async () => {
+  const net = wire()
+  const receiver = await open(net, 'bob', [person('alice')])
+  const sender = await open(net, 'alice', [], {
+    outbound: (address) => (address === 'wire:bob' ? person('bob') : undefined),
+  })
+  try {
+    expect(sender.social.recipient('wire:bob')).toEqual({ name: 'BOB', endToEnd: true })
+    expect(await tool(sender.social, 'contact.list')({})).toEqual([])
+    expect(await tool(sender.social, 'contact.send')({ to: 'wire:bob', text: 'hi' })).toMatchObject(
+      {
+        from: 'BOB',
+        status: 'completed',
+        text: 're: hi',
+      },
+    )
+    expect(receiver.turns).toHaveLength(1)
+    await expect(net.port('alice').receive('bob', '{}')).rejects.toThrow('UNKNOWN_CONTACT')
+    await expect(
+      tool(sender.social, 'contact.send')({ to: 'unknown', text: 'hi' }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  } finally {
+    await sender.social.close()
+    await receiver.social.close()
+  }
+})
