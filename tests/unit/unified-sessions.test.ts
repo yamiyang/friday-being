@@ -35,6 +35,7 @@ test('human and A2A turns appear in the session index with normalized messages',
       lastMessage: 'hello back',
       unread: 1,
       status: 'idle',
+      updatedAt: 42,
     },
   ])
   expect(person.sessions.read('human-1')).toEqual([

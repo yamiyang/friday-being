@@ -438,6 +438,7 @@ test('an ended lease removes the workspace and keeps the conversation', async ()
     'introspect',
     'session.list',
     'session.read',
+    'session.members',
   ])
   expect(await p.send('one', 'still there?', vi.fn(), signal)).toMatchObject({ type: 'done' })
   const names = transport.mock.calls.map(([, i]) =>
@@ -544,6 +545,7 @@ test('opening without a body offers no workspace tools and records no transfer',
     'introspect',
     'session.list',
     'session.read',
+    'session.members',
   ])
   expect(person.lent()).toBeUndefined()
   expect(existsSync(join(home, '.friday'))).toBe(false)

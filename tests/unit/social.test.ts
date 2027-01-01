@@ -174,19 +174,41 @@ test('two Beings talk through their own tools and each keeps its private memory'
     () => ({ kind: 'tool', action: { name: 'session.list', args: { cursor: '' } } }),
     (input) => {
       const { sessions } = JSON.parse(input.history[0]!.result)
-      expect(sessions).toEqual([
-        expect.objectContaining({ audience: 'peer', contact: { name: 'ALICE', kind: 'agent' } }),
-      ])
+      expect(sessions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'a2a', title: 'ALICE', lastMessage: 'noon works' }),
+          expect.objectContaining({
+            kind: 'human',
+            title: 'Owner',
+            lastMessage: 'Who messaged you?',
+          }),
+        ]),
+      )
+      const peer = sessions.find((session: { kind: string }) => session.kind === 'a2a')
       return {
         kind: 'tool',
-        action: { name: 'session.read', args: { ref: sessions[0].ref, before: '' } },
+        action: { name: 'session.read', args: { session: peer.id, before: '' } },
       }
     },
     (input) => {
       const { messages } = JSON.parse(input.history[1]!.result)
       expect(messages).toEqual([
-        { role: 'user', text: 'lunch?', at: 1 },
-        { role: 'assistant', text: 'noon works', at: 1 },
+        expect.objectContaining({
+          senderId: 'alice',
+          senderName: 'ALICE',
+          senderKind: 'agent',
+          role: 'user',
+          text: 'lunch?',
+          at: 1,
+        }),
+        expect.objectContaining({
+          senderId: 'Friday',
+          senderName: 'Friday',
+          senderKind: 'agent',
+          role: 'assistant',
+          text: 'noon works',
+          at: 1,
+        }),
       ])
       return { kind: 'text', text: 'ALICE asked about lunch' }
     },

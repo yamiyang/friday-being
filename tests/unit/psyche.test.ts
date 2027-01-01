@@ -52,6 +52,7 @@ test('an interrupted request changes evidence selection without a second inferen
     'introspect',
     'session.list',
     'session.read',
+    'session.members',
   ])
   a.grantTeam(true)
   await a.send({ ...turn, event: 'three', audience: 'team' }, m.provider)
