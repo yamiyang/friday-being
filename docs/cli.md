@@ -11,7 +11,7 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm start
 ```
 
-Friday Being reads the provider from `~/.friday/config.json` and the secret from the environment variable named by `provider.apiKeyEnv`. If you already use Friday Agent, open the same configured terminal. Without a profile, set `FRIDAY_BASE_URL`, `FRIDAY_MODEL` and `FRIDAY_API_KEY` in your shell. Supply the API root including its version prefix. Use a model that supports OpenAI-compatible tool calls.
+Friday Being reads the provider from `~/.friday/config.json` and the secret from the environment variable named by `provider.apiKeyEnv`. If you already use Friday Harness, open the same configured terminal. Without a profile, set `FRIDAY_BASE_URL`, `FRIDAY_MODEL` and `FRIDAY_API_KEY` in your shell. Supply the API root including its version prefix. Use a model that supports OpenAI-compatible tool calls.
 
 On macOS, a [Keychain reference](host.md#macos-keychain) lets the CLI use a saved credential even when launched outside your interactive shell. An explicit environment key takes precedence.
 
@@ -21,7 +21,7 @@ The [personal host](host.md) allows the model to save private claims. It sends m
 
 ## Shared LocalBody
 
-The personal CLI and Friday Chat both use this policy. Start in a trusted directory. The CLI shares the current directory with the selected individual for this invocation. Files persist. The host releases the grant on exit. The target selected with `friday body use` applies to Friday Agent only.
+The personal CLI and Friday Chat both use this policy. Start in a trusted directory. The CLI shares the current directory with the selected individual for this invocation. Files persist. The host releases the grant on exit. The target selected with `friday body use` applies to Friday Harness only.
 
 ```sh
 friday-being
@@ -46,13 +46,13 @@ friday body mode shared --being River --body build
 friday body mode none --being River --body build
 ```
 
-`private` gives that Being full trust. File changes and host commands run without confirmation. `borrowed` asks before each action and ends after 1 to 720 hours. After that the conversation continues with no workspace tools until you choose again. Each Being has its own file in `~/.friday/local-body/`. The command without `--being` changes Friday Agent only. A change applies to the next message and starts a fresh context window. Long-term memory is unaffected.
+`private` gives that Being full trust. File changes and host commands run without confirmation. `borrowed` asks before each action and ends after 1 to 720 hours. After that the conversation continues with no workspace tools until you choose again. Each Being has its own file in `~/.friday/local-body/`. The command without `--being` changes Friday Harness only. A change applies to the next message and starts a fresh context window. Long-term memory is unaffected.
 
 A Being can use several Bodies in one conversation. Add `--body NAME` to lend any entry from `friday body list`, such as an SSH host. Everything except LocalBody starts at `none`. Each call names its Body and follows that Body's own mode. Set `FRIDAY_BODY_EXEC=1` to offer a terminal on the others. They connect on first use and their files are temporary.
 
 ## Let Friday rest between conversations
 
-An individual starts dormant. The first admitted private message wakes it. Open a second terminal and run `friday-being start` to keep a local clock running while chat is closed. You can inspect the same individual from either terminal.
+An individual starts dormant. The first admitted private message wakes it. The [personal runtime](runtime.md) runs the clock once it starts. The standalone foreground clock remains available with `friday-being start`. Use one clock at a time.
 
 ```sh
 friday-being life
@@ -117,7 +117,7 @@ friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat
 ```
 
-The archive bundles the V3.1 Agent SDK. Friday is the default individual. Changing `FRIDAY_BEING_NAME` selects a different identity, memory space and allowance.
+The archive bundles the Friday Harness SDK. Friday is the default individual. Changing `FRIDAY_BEING_NAME` selects a different identity, memory space and allowance.
 
 | Command                             | Purpose                                                                      |
 | ----------------------------------- | ---------------------------------------------------------------------------- |

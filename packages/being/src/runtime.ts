@@ -1,0 +1,383 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { ToolFailure, type ToolContext, type HostTool } from 'fridai-sdk'
+import type { Social } from './social.js'
+import { DatabaseSync } from 'node:sqlite'
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { digest, text } from './store.js'
+import type { Identity, Provider, Event, Reply, openLibrary } from './client.js'
+
+export interface TurnKey {
+  name: string
+  session: string
+  id: string
+}
+export interface Submission extends TurnKey {
+  identity: Identity
+  model: Omit<Provider, 'transport'>
+  message: string
+  cwd: string
+  localExec?: boolean
+  criticTokens?: number
+  channel?: {
+    token: string
+    targets: Record<string, ReturnType<Social['recipient']>>
+    tools: Omit<HostTool, 'execute' | 'inspect'>[]
+  }
+  mode?: '--trust' | '--no-body'
+}
+type Receipt = {
+  id: string
+  name: string
+  state: 'review' | 'denied' | 'pending' | 'returned' | 'failed'
+}
+type Library = ReturnType<typeof openLibrary>
+type Actor = ReturnType<Library['open']>
+type Delivery = { name: string; args: Record<string, string>; context: Omit<ToolContext, 'signal'> }
+type Active = {
+  delivery?: {
+    token: string
+    request: Delivery
+    finish: (value?: string) => void
+    claimed: boolean
+  }
+
+  key: string
+  actor: Actor
+  events: Event[]
+  prefix: string
+  receipts: Receipt[]
+  save: () => void
+  offset: number
+  stop: AbortController
+  done: Promise<void>
+}
+// Only the original channel host can claim a delivery. Reattaching a reader
+// never sends a second message, even if the first acknowledgement is lost.
+function proxy(
+  live: Active,
+  { targets, tools, token }: NonNullable<Submission['channel']>,
+): Pick<Social, 'tools' | 'recipient'> {
+  return {
+    recipient: (id) => targets[id],
+    tools: {
+      name: 'contacts',
+      version: '1',
+      tools: tools.map((tool) => ({
+        ...tool,
+        execute(args, { signal, ...context }) {
+          return new Promise<string>((resolve, reject) => {
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)])
+            const abort = () => finish()
+            function finish(value?: string) {
+              deadline.removeEventListener('abort', abort)
+              live.delivery = undefined
+              if (value === undefined) reject(new ToolFailure('UNAVAILABLE'))
+              else resolve(value)
+            }
+            live.delivery = {
+              token,
+              request: { name: tool.name, args, context },
+              finish,
+              claimed: false,
+            }
+            deadline.addEventListener('abort', abort, { once: true })
+          })
+        },
+      })),
+    },
+  }
+}
+const scope = ({ name, session, id }: TurnKey) => digest(text(name), text(session), text(id))
+const failed = (code: string): Reply => ({ type: 'error', code, text: code })
+export function privateRoot(home: string) {
+  const root = join(home, '.friday', 'being')
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  if (!lstatSync(root).isDirectory()) throw Error('INVALID_BEING_PATH')
+  chmodSync(root, 0o700)
+  return root
+}
+function journal(home: string) {
+  const file = join(privateRoot(home), 'runtime.sqlite')
+  const info = lstatSync(file, { throwIfNoEntry: false })
+  if (info && (!info.isFile() || info.nlink !== 1)) throw Error('INVALID_BEING_PATH')
+  const db = new DatabaseSync(file)
+  try {
+    chmodSync(file, 0o600)
+    // The exclusive lock belongs to this connection. The OS releases it even on SIGKILL.
+    db.exec(`PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA secure_delete=ON; BEGIN EXCLUSIVE;
+ CREATE TABLE IF NOT EXISTS turns_v1(key TEXT PRIMARY KEY,name TEXT,session TEXT,id TEXT,
+ fingerprint TEXT,receipts TEXT,reply TEXT) STRICT;
+ CREATE TABLE IF NOT EXISTS attempts_v1(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL REFERENCES turns_v1(key) ON DELETE CASCADE,
+ httpStatus INTEGER) STRICT;
+ CREATE INDEX IF NOT EXISTS attempts_by_turn ON attempts_v1(key);
+ CREATE INDEX IF NOT EXISTS sessions_v1 ON turns_v1(name,session);
+ COMMIT;`)
+    db.prepare(
+      `UPDATE turns_v1 SET reply=CASE WHEN EXISTS
+ (SELECT 1 FROM json_each(receipts) WHERE value->>'state'='pending') THEN ? ELSE ? END WHERE reply IS NULL`,
+    ).run(JSON.stringify(failed('NEEDS_RECONCILIATION')), JSON.stringify(failed('INTERRUPTED')))
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+export function runtimeFactory(library: typeof openLibrary) {
+  return function openRuntime(
+    home: string,
+    env: NodeJS.ProcessEnv,
+    transport: NonNullable<Provider['transport']>,
+  ) {
+    const db = journal(home)
+    // Async reviews can outlive their turn. Attribute requests to the originating
+    // turn even if a new submission has since occupied this individual's lane.
+    const origin = new AsyncLocalStorage<string>()
+    const request: typeof transport = async (url, options) => {
+      const { lastInsertRowid } = db
+        .prepare('INSERT INTO attempts_v1(key) VALUES(?)')
+        .run(origin.getStore()!)
+      const response = await transport(url, options)
+      db.prepare('UPDATE attempts_v1 SET httpStatus=? WHERE id=?').run(
+        response.status,
+        lastInsertRowid,
+      )
+      return response
+    }
+    const active = new Map<string, Active>()
+    type Resident = { store: Library; actor: Actor; binding: string }
+    const residents = new Map<string, Resident>()
+    const retirements = new Set<Promise<void>>()
+    function retire({ store, actor }: Resident) {
+      const done = actor.drain().finally(store.close)
+      retirements.add(done)
+      void done.then(() => retirements.delete(done))
+    }
+    function resident({ name, cwd, identity, mode, model, localExec, criticTokens }: Submission) {
+      const ceiling = Math.min(Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192), criticTokens ?? 8192)
+      const binding = digest(
+        cwd,
+        mode,
+        localExec,
+        ceiling,
+        model.baseURL,
+        model.model,
+        model.apiKey,
+        model.stream,
+        model.tokenParameter,
+        model.timeoutMs,
+        identity.gender,
+        identity.persona,
+      )
+      const old = residents.get(name)
+      if (old?.binding === binding) return old.actor
+      const store = library(
+        home,
+        {
+          ...env,
+          FRIDAY_BEING_CRITIC_TOKENS: String(ceiling),
+          FRIDAY_LOCAL_EXEC: localExec === false ? '0' : env.FRIDAY_LOCAL_EXEC,
+        },
+        cwd,
+      )
+      try {
+        const actor = store.open(identity, { ...model, transport: request }, mode)
+        if (old) retire(old)
+        residents.set(name, { store, actor, binding })
+        return actor
+      } catch (error) {
+        store.close()
+        throw error
+      }
+    }
+    const cache = new Map<string, Pick<Active, 'events' | 'offset' | 'prefix'>>()
+    const find = (task: TurnKey) => {
+      const entry = active.get(task.name)
+      return entry?.key === scope(task) ? entry : undefined
+    }
+    function read(task: TurnKey, after: number, token?: string) {
+      const row = db.prepare('SELECT receipts,reply FROM turns_v1 WHERE key=?').get(scope(task))
+      if (!row) return
+      const activeTurn = find(task)
+      const waiting = activeTurn?.delivery
+      let delivery: Delivery | undefined
+      if (waiting && waiting.token === token && !waiting.claimed) {
+        waiting.claimed = true
+        delivery = waiting.request
+      }
+      const live = activeTurn ?? cache.get(scope(task))
+      const offset = live?.offset ?? 0
+      const events = (live?.events ?? []).slice(Math.max(0, after - offset))
+      if (after < offset && live!.prefix) events.unshift({ type: 'text', text: live!.prefix })
+      return {
+        delivery,
+        attempts: db
+          .prepare('SELECT id,httpStatus FROM attempts_v1 WHERE key=? ORDER BY id')
+          .all(scope(task)),
+        events,
+        cursor: offset + (live?.events.length ?? 0),
+        receipts: JSON.parse(String(row.receipts)) as Receipt[],
+        reply: JSON.parse(String(row.reply)) as Reply | null,
+      }
+    }
+    function submit(input: Submission) {
+      const { name, session, id, message, cwd, identity, mode, model, localExec } = input
+      const key = scope(input)
+      if (identity.name !== name) throw Error('INVALID_IDENTITY')
+      const fingerprint = digest(
+        text(message, 1048576),
+        text(cwd, 4096),
+        mode,
+        localExec,
+        model.baseURL,
+        model.model,
+      )
+      const prior = db.prepare('SELECT fingerprint FROM turns_v1 WHERE key=?').get(key)
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) throw Error('CONFLICT')
+        return find(input)?.done ?? Promise.resolve()
+      }
+      if (active.has(name)) throw Error('BUSY')
+      const actor = resident(input)
+      db.prepare("INSERT INTO turns_v1 VALUES(?,?,?,?,?,'[]',NULL)").run(
+        key,
+        name,
+        session,
+        id,
+        fingerprint,
+      )
+      const stop = new AbortController()
+      const receipts: Receipt[] = []
+      const save = () => {
+        db.prepare('UPDATE turns_v1 SET receipts=? WHERE key=?').run(JSON.stringify(receipts), key)
+      }
+      const live: Active = {
+        actor,
+        stop,
+        key,
+        offset: 0,
+        prefix: '',
+        events: [],
+        receipts,
+        save,
+        done: Promise.resolve(),
+      }
+      active.set(name, live)
+      function emit(event: Event) {
+        live.events.push(event)
+        if (live.events.length > 2048) {
+          const discarded = live.events.shift()!
+          live.prefix = discarded.type === 'text' ? live.prefix + discarded.text : ''
+          live.offset++
+        }
+        if (event.type === 'tool')
+          receipts.push({ name: event.name, id: event.id, state: 'pending' })
+        else if (event.type === 'approval') receipts.at(-1)!.state = 'review'
+        else if (event.type === 'result')
+          receipts.at(-1)!.state = event.failed ? 'failed' : 'returned'
+        else return
+        save()
+      }
+      live.done = origin
+        .run(key, async () => {
+          let reply: Reply
+          try {
+            reply = await actor.send(
+              session,
+              message,
+              emit,
+              stop.signal,
+              id,
+              input.channel && proxy(live, input.channel),
+            )
+          } catch {
+            reply = failed('RUN_FAILED')
+          }
+          if (
+            receipts.at(-1)?.state === 'pending' &&
+            reply.type === 'error' &&
+            reply.code !== 'DENIED'
+          )
+            reply = failed('NEEDS_RECONCILIATION')
+          else if (stop.signal.aborted) reply = failed('STOP')
+          db.prepare('UPDATE turns_v1 SET reply=? WHERE key=?').run(JSON.stringify(reply), key)
+          cache.set(key, { offset: live.offset, events: live.events, prefix: live.prefix })
+          if (cache.size > 16) cache.delete(cache.keys().next().value!)
+        })
+        .finally(() => {
+          active.delete(name)
+        })
+      return live.done
+    }
+    return {
+      busy: () => active.size > 0,
+      submit,
+      read,
+      recent(name: string) {
+        return db
+          .prepare(
+            `SELECT name,session,id,coalesce(reply->>'code',reply->>'type','running') state FROM turns_v1 WHERE name=? ORDER BY rowid DESC LIMIT 50`,
+          )
+          .all(name)
+      },
+      resolve(task: TurnKey, note: string) {
+        return (
+          db
+            .prepare(
+              "UPDATE turns_v1 SET reply=? WHERE key=? AND reply->>'code'='NEEDS_RECONCILIATION'",
+            )
+            .run(
+              JSON.stringify({ type: 'error', code: 'RECONCILED', text: text(note, 4096) }),
+              scope(task),
+            ).changes === 1
+        )
+      },
+      delivered(task: TurnKey, token: string, id: string, value?: string) {
+        const waiting = find(task)?.delivery
+        if (
+          !waiting?.claimed ||
+          waiting.token !== token ||
+          waiting.request.context.executionId !== id
+        )
+          return false
+        waiting.finish(value)
+        return true
+      },
+      approve(task: TurnKey, id: string, allow: boolean) {
+        const live = find(task)
+        const receipt = live?.receipts.at(-1)
+        if (!receipt || receipt.id !== id || receipt.state !== 'review') return false
+        receipt.state = allow === true ? 'pending' : 'denied'
+        live!.save()
+        return live!.actor.approve(task.session, id, allow === true)
+      },
+      cancel(task: TurnKey) {
+        const live = find(task)
+        live?.stop.abort()
+        return !!live
+      },
+      forget(name: string, session: string) {
+        if (active.has(name)) throw Error('BUSY')
+        cache.clear()
+        db.prepare('DELETE FROM turns_v1 WHERE name=? AND session=?').run(name, session)
+      },
+      tick() {
+        const store = library(home, env)
+        try {
+          for (const identity of store.list())
+            if (!active.has(identity.name)) store.open(identity).tick()
+        } finally {
+          store.close()
+        }
+      },
+      async close() {
+        for (const entry of active.values()) entry.stop.abort()
+        await Promise.all([...active.values()].map((entry) => entry.done))
+        for (const current of residents.values()) retire(current)
+        await Promise.all(retirements)
+        db.close()
+      },
+    }
+  }
+}

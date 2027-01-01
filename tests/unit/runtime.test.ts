@@ -1,0 +1,571 @@
+import { expect, test, vi, onTestFinished } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as client from '../../packages/being/src/client.js'
+
+const model = { baseURL: 'https://example.invalid', apiKey: 'fixture-key', model: 'tiny' }
+const identity = { name: 'Rio', gender: '', persona: 'reader' }
+function home() {
+  const path = mkdtempSync(join(tmpdir(), 'rt-'))
+  onTestFinished(() => rmSync(path, { recursive: true, force: true }))
+  return path
+}
+function setup() {
+  const dir = home()
+  const transport = vi.fn<typeof fetch>()
+  const open = () => client.openRuntime(dir, { FRIDAY_BEING_CRITIC_TOKENS: '0' }, transport)
+  const task = { name: 'Rio', session: 'session', id: 'one' }
+  const input = { ...task, identity, model, cwd: dir, message: 'remember me' }
+  return { open, dir, task, input, transport }
+}
+function answer(content: string) {
+  return Response.json({
+    choices: [{ finish_reason: 'stop', message: { content } }],
+    usage: { completion_tokens: 2, prompt_tokens: 4 },
+  })
+}
+function tool(name: string, args: object) {
+  return Response.json({
+    choices: [
+      {
+        finish_reason: 'tool_calls',
+        message: {
+          tool_calls: [
+            { type: 'function', id: 'one', function: { name, arguments: JSON.stringify(args) } },
+          ],
+        },
+      },
+    ],
+    usage: { completion_tokens: 3, prompt_tokens: 4 },
+  })
+}
+test('one execution authority per home deduplicates across clients and restarts', async () => {
+  expect(client).toHaveProperty('openRuntime')
+  const { open, task, input, transport } = setup()
+  const rt = open()
+  expect(() => open()).toThrow()
+  transport.mockResolvedValueOnce(answer('hello'))
+  const a = rt.submit(input)
+  expect(rt.submit(input)).toBe(a)
+  expect(() => rt.submit({ ...input, message: 'changed' })).toThrow('CONFLICT')
+  expect(() => rt.submit({ ...input, id: 'two' })).toThrow('BUSY')
+  expect(rt.read({ ...task, name: 'other' }, 0)).toBeUndefined()
+  expect(rt.read({ ...task, session: 'other' }, 0)).toBeUndefined()
+  await a
+  expect(rt.read(task, 0)).toMatchObject({
+    reply: { type: 'done', output: 'hello' },
+    events: [{ type: 'thinking' }, { type: 'text', text: 'hello' }],
+  })
+  expect(rt.read(task, 2)?.events).toEqual([])
+  expect(rt.recent('Rio')).toMatchObject([{ ...task, state: 'done' }])
+  rt.tick()
+  await rt.close()
+  const second = open()
+  await second.submit(input)
+  expect(second.read(task, 0)?.reply).toMatchObject({ type: 'done', output: 'hello' })
+  expect(transport).toHaveBeenCalledOnce()
+  second.forget('Rio', 'session')
+  expect(second.read(task, 0)).toBeUndefined()
+  await second.close()
+})
+test('two Beings can run concurrently and a canceled approval cannot transfer', async () => {
+  const { open, dir, task, input, transport } = setup()
+  const rt = open()
+  writeFileSync(join(dir, 'package.json'), 'safe')
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { path: 'package.json', content: 'replace' }))
+    .mockResolvedValueOnce(answer('Bob'))
+  const a = rt.submit(input)
+  await vi.waitFor(() => expect(rt.read(task, 0)?.events.at(-1)?.type).toBe('approval'))
+  expect(() => rt.forget('Rio', 'session')).toThrow('BUSY')
+  expect(rt.approve(task, 'wrong', true)).toBe(false)
+  const b = { ...input, name: 'Bob', identity: { ...identity, name: 'Bob' } }
+  await rt.submit(b)
+  expect(rt.read(b, 0)?.reply).toMatchObject({ output: 'Bob' })
+  expect(rt.cancel({ ...task, id: 'wrong' })).toBe(false)
+  expect(rt.cancel(task)).toBe(true)
+  await a
+  expect(rt.read(task, 0)?.reply).toMatchObject({ code: 'STOP' })
+  expect(rt.approve(task, 'old', true)).toBe(false)
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe('safe')
+  await rt.close()
+})
+test('a confirmed write remains inspectable on a failed response and never replays', async () => {
+  const { open, dir, task, input, transport } = setup()
+  const rt = open()
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { path: 'a.txt', content: 'once' }))
+    .mockResolvedValueOnce(new Response('unreadable'))
+  await rt.submit(input)
+  expect(rt.read(task, 0)).toMatchObject({
+    reply: { type: 'error' },
+    receipts: [{ name: 'fs.write', state: 'returned' }],
+  })
+  expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('once')
+  await rt.submit(input)
+  expect(transport).toHaveBeenCalledTimes(2)
+  await rt.close()
+})
+
+test('a crash between intent and receipt requires an explicit observation, never a rerun', async () => {
+  const { open, input, task, transport, dir } = setup()
+  const rt = open()
+  const run = rt.submit.bind(rt)
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { path: 'a.txt', content: 'once' }))
+    .mockResolvedValueOnce(answer('ok'))
+  await run(input)
+  await rt.close()
+  const db = new DatabaseSync(join(dir, '.friday', 'being', 'runtime.sqlite'))
+  db.exec("UPDATE turns_v1 SET reply=NULL,receipts=json_set(receipts,'$[0].state','pending')")
+  db.close()
+  const recovered = open()
+  expect(recovered.read(task, 0)?.reply).toMatchObject({ code: 'NEEDS_RECONCILIATION' })
+  await recovered.submit(input)
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(recovered.resolve(task, 'observed file')).toBe(true)
+  expect(recovered.resolve(task, 'again')).toBe(false)
+  expect(recovered.read(task, 0)?.reply).toMatchObject({
+    code: 'RECONCILED',
+    text: 'observed file',
+  })
+  await recovered.close()
+})
+import { DatabaseSync } from 'node:sqlite'
+
+test('a pair of local clients follow one task, approve it once and detach independently', async () => {
+  expect(client).toHaveProperty('listenRuntime')
+  const { dir, input, task, transport } = setup()
+  const server = await client.listenRuntime(dir, {}, transport)
+  const a = client.runtimeClient(dir)
+  const b = client.runtimeClient(dir)
+  try {
+    expect(await a.call({ op: 'ping' })).toBe('being/1')
+    expect(await b.call({ op: 'read', task, after: 0 })).toBeNull()
+    transport.mockResolvedValueOnce(tool('sandbox_exec', { command: 'printf unsafe' }))
+    const stop = new AbortController()
+    const events: client.Event[] = []
+    const pending = a.send(input, (event) => events.push(event), stop.signal)
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('approval'))
+    const approval = events.at(-1) as { id: string }
+    expect(await b.call({ op: 'recent', name: task.name })).toMatchObject([
+      { ...task, state: 'running' },
+    ])
+    expect(await b.call({ op: 'approve', task, id: approval.id, allow: false })).toBe(true)
+    expect(await pending).toMatchObject({ type: 'error', code: 'DENIED' })
+    expect(await b.follow(task, vi.fn(), stop.signal)).toMatchObject({ code: 'DENIED' })
+    expect(await b.call({ op: 'resolve', task, note: 'no' })).toBe(false)
+    expect(await b.call({ op: 'cancel', task })).toBe(false)
+    await expect(b.call({ op: 'submit', input: { ...input, message: 'fork' } })).rejects.toThrow(
+      'CONFLICT',
+    )
+    await b.call({ op: 'forget', name: task.name, session: task.session })
+    await expect(b.follow(task, vi.fn(), stop.signal)).rejects.toThrow('NOT_FOUND')
+  } finally {
+    await server.close()
+  }
+  await expect(b.call({ op: 'ping' })).rejects.toThrow()
+})
+test('a stopped listener cannot cancel work on disconnect, explicit cancellation can', async () => {
+  const { dir, input, task, transport } = setup()
+  const server = await client.listenRuntime(dir, {}, transport)
+  const a = client.runtimeClient(dir)
+  transport.mockResolvedValueOnce(tool('sandbox_exec', { command: 'printf unsafe' }))
+  try {
+    const ctl = new AbortController()
+    const sent = a.send(input, () => ctl.abort('DISCONNECTED'), ctl.signal)
+    expect(await sent).toMatchObject({ code: 'DISCONNECTED' })
+    const cancel = new AbortController()
+    cancel.abort('STOP')
+    expect(await a.follow(task, vi.fn(), cancel.signal)).toMatchObject({ code: 'STOP' })
+    await vi.waitFor(async () =>
+      expect(await a.call({ op: 'recent', name: task.name })).toMatchObject([{ state: 'STOP' }]),
+    )
+  } finally {
+    await server.close()
+  }
+})
+
+test('discovery starts one local service on demand and reuses it without a model probe', async () => {
+  expect(client).toHaveProperty('ensureRuntime')
+  const { dir, transport } = setup()
+  let server: Awaited<ReturnType<typeof client.listenRuntime>>
+  const launch = vi.fn(async () => {
+    server = await client.listenRuntime(dir, {}, transport)
+  })
+  const a = await client.ensureRuntime(dir, launch)
+  const b = await client.ensureRuntime(dir, launch)
+  expect(await a.call({ op: 'ping' })).toBe(await b.call({ op: 'ping' }))
+  expect(launch).toHaveBeenCalledOnce()
+  expect(transport).not.toHaveBeenCalled()
+  await server!.close()
+})
+
+test('local shutdown releases the lock and cannot kill a busy execution', async () => {
+  const { dir, input, transport } = setup()
+  const service = await client.listenRuntime(dir, {}, transport)
+  const ipc = client.runtimeClient(dir)
+  transport.mockResolvedValueOnce(tool('sandbox_exec', { command: 'node -v' }))
+  await ipc.call({ op: 'submit', input })
+  try {
+    expect(await ipc.call({ op: 'shutdown' })).toBe(false)
+    await ipc.call({ op: 'cancel', task: input })
+    await vi.waitFor(async () => expect(await ipc.call({ op: 'shutdown' })).toBe(true))
+    await vi.waitFor(async () => await expect(ipc.call({ op: 'ping' })).rejects.toThrow())
+  } finally {
+    await service.close()
+  }
+})
+
+test('one resident keeps its Critic across turns and never carries a grant to another workspace', async () => {
+  const { dir, input, transport } = setup()
+  const rt = client.openRuntime(dir, {}, transport)
+  transport.mockImplementation(async () => answer('ok'))
+  await rt.submit(input)
+  await rt.submit({ ...input, id: 'two', message: 'thanks, that works' })
+  expect(transport).toHaveBeenCalledTimes(3)
+  await rt.submit({ ...input, id: 'three', mode: '--no-body', cwd: home() })
+  expect(String(transport.mock.calls.at(-1)![1]!.body)).not.toContain('fs_write')
+  await rt.close()
+})
+
+import { mkdirSync, symlinkSync, unlinkSync, statSync } from 'node:fs'
+import { createConnection, createServer, Socket } from 'node:net'
+import { once } from 'node:events'
+import { listener } from '../../packages/being/src/ipc.js'
+import { runtimeFactory } from '../../packages/being/src/runtime.js'
+
+test('sockets never overwrite user files, follow store links or silently truncate paths', async () => {
+  const { dir, open, transport } = setup()
+  const root = join(dir, '.friday', 'being')
+  mkdirSync(join(dir, '.friday'))
+  symlinkSync(home(), root)
+  expect(open).toThrow('INVALID_BEING_PATH')
+  unlinkSync(root)
+  mkdirSync(root)
+  const db = join(root, 'runtime.sqlite')
+  symlinkSync(home(), db)
+  expect(open).toThrow('INVALID_BEING_PATH')
+  unlinkSync(db)
+  const file = join(root, 'r.sock')
+  writeFileSync(file, 'keep')
+  await expect(client.listenRuntime(dir, {}, transport)).rejects.toThrow('INVALID_SOCKET')
+  expect(readFileSync(file, 'utf8')).toBe('keep')
+  expect(() => client.runtimeClient(join(dir, 'x'.repeat(110)))).toThrow('SOCKET_PATH_TOO_LONG')
+  unlinkSync(file)
+  const orphan = createServer()
+  orphan.listen(file)
+  await once(orphan, 'listening')
+  const service = await client.listenRuntime(dir, {}, transport)
+  expect(statSync(file).mode & 0o777).toBe(0o600)
+  await service.close()
+  orphan.close()
+})
+
+test('commands reject incompatible versions and malformed requests without disclosing data', async () => {
+  const { dir, transport } = setup()
+  const rt = await client.listenRuntime(dir, {}, transport)
+  const file = join(dir, '.friday', 'being', 'r.sock')
+  async function raw(data: string) {
+    const s = createConnection(file).setEncoding('utf8')
+    s.end(data)
+    let out = ''
+    for await (const chunk of s) out += chunk
+    return out
+  }
+  try {
+    expect(await raw('{}')).toContain('INCOMPATIBLE_RUNTIME')
+    expect(await raw('{"version":"being/1","command":{"op":"invalid"}}')).toContain('BAD_REQUEST')
+    expect(await raw('x'.repeat(2 ** 21 + 1)).catch(() => '')).toBe('')
+  } finally {
+    await rt.close()
+  }
+  const other = createServer((s) => s.on('data', () => s.end('{"value":"other/1"}')))
+  other.listen(file)
+  await once(other, 'listening')
+  await expect(client.ensureRuntime(dir, vi.fn())).rejects.toThrow('INCOMPATIBLE_RUNTIME')
+  other.close()
+})
+
+test('startup waits for a concurrent winner rather than launching a second service', async () => {
+  const { dir, transport } = setup()
+  let server: ReturnType<typeof client.listenRuntime>
+  const launch = vi.fn(() => {
+    setTimeout(() => {
+      server = client.listenRuntime(dir, {}, transport)
+    }, 100)
+  })
+  await client.ensureRuntime(dir, launch)
+  expect(launch).toHaveBeenCalledOnce()
+  await (await server!).close()
+})
+test('a broken local IPC peer can time out on either side and release its descriptor', async () => {
+  const { dir, transport } = setup()
+  const service = await client.listenRuntime(dir, {}, transport)
+  const file = join(dir, '.friday', 'being', 'r.sock')
+  const original = Socket.prototype.setTimeout
+  const spy = vi.spyOn(Socket.prototype, 'setTimeout').mockImplementation(function (
+    this: Socket,
+    ms,
+    callback,
+  ) {
+    return original.call(this, ms === 5000 ? 10 : ms, callback)
+  })
+  try {
+    const slow = createConnection(file)
+    await once(slow, 'close')
+    const abort = createConnection(file)
+    await once(abort, 'connect')
+    abort.write('x'.repeat(80000))
+    abort.destroy()
+  } finally {
+    spy.mockRestore()
+    await service.close()
+  }
+  const bad = createServer({ allowHalfOpen: true }, (s) => s.on('data', () => s.destroy()))
+  bad.listen(file)
+  await once(bad, 'listening')
+  const expire = vi.spyOn(Socket.prototype, 'setTimeout').mockImplementation(function (
+    this: Socket,
+    ms,
+    callback,
+  ) {
+    if (ms === 10000) queueMicrotask(callback!)
+    return this
+  })
+  try {
+    await expect(client.runtimeClient(dir).call({ op: 'ping' })).rejects.toThrow()
+  } finally {
+    expire.mockRestore()
+    bad.close()
+  }
+})
+test('invalid model, mismatched identity, evicted cursors and failed calls preserve the original result', async () => {
+  const { open, input, task, transport } = setup()
+  const rt = open()
+  expect(() => rt.submit({ ...input, name: 'other' })).toThrow('INVALID_IDENTITY')
+  expect(() => rt.submit({ ...input, model: { ...model, apiKey: '' } })).toThrow()
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { path: '/etc/invalid', content: 'not sent' }))
+    .mockImplementation(async () => answer('ok'))
+  for (let i = 0; i < 17; i++) await rt.submit({ ...input, id: 'n' + i })
+  expect(rt.read({ ...task, id: 'n0' }, 0)).toMatchObject({
+    events: [],
+    receipts: [{ state: 'failed' }],
+    reply: { output: 'ok' },
+  })
+  expect(rt.delivered(task, 'wrong', 'wrong')).toBe(false)
+  await rt.close()
+})
+test('pending deliveries can be claimed only once and are bound to operation and channel', async () => {
+  const { open, input, task, transport } = setup()
+  const rt = open()
+  transport
+    .mockResolvedValueOnce(tool('contact_list', {}))
+    .mockResolvedValueOnce(answer('recovered'))
+  const pending = rt.submit({
+    ...input,
+    channel: {
+      token: 'abc',
+      targets: {},
+      tools: [{ name: 'contact.list', fields: [], write: false, approval: false }],
+    },
+  })
+  await vi.waitFor(() => expect(rt.read(task, 0)?.receipts).toHaveLength(1))
+  expect(rt.read(task, 0, 'wrong')!.delivery).toBeUndefined()
+  const delivery = rt.read(task, 0, 'abc')!.delivery!
+  const id = delivery.context.executionId
+  expect(rt.read(task, 0, 'abc')!.delivery).toBeUndefined()
+  expect(rt.delivered(task, 'wrong', id)).toBe(false)
+  expect(rt.delivered(task, 'abc', 'wrong')).toBe(false)
+  expect(rt.delivered(task, 'abc', id)).toBe(true)
+  await pending
+  expect(rt.read(task, 0)!.reply?.type).toBe('done')
+  await rt.close()
+})
+test('shutdown releases blocked channel calls and ticks skip active lanes', async () => {
+  const { open, input, task, transport } = setup()
+  const rt = open()
+  transport.mockResolvedValueOnce(tool('contact_list', {}))
+  const turn = rt.submit({
+    ...input,
+    channel: {
+      token: 'abc',
+      targets: {},
+      tools: [{ name: 'contact.list', fields: [], write: false, approval: false }],
+    },
+  })
+  await vi.waitFor(() => expect(rt.read(task, 0)?.receipts).toHaveLength(1))
+  rt.tick()
+  await rt.close()
+  await turn
+})
+test('a worker crash after a tool request is ambiguous and the bounded live buffer never grows indefinitely', async () => {
+  const { dir, input, task } = setup()
+  const native = client.openLibrary(dir, {})
+  const actor = native.open(identity)
+  const store = {
+    ...native,
+    open: () => ({
+      ...actor,
+      send: async (_s: string, _m: string, emit: (e: client.Event) => void) => {
+        for (let i = 0; i < 2050; i++) emit({ type: 'thinking' })
+        emit({ type: 'tool', name: 'fs.write', id: 'write', args: {} })
+        throw Error('lost')
+      },
+    }),
+  }
+  const rt = runtimeFactory(() => store)(dir, {}, vi.fn<typeof fetch>())
+  await rt.submit(input)
+  const snapshot = rt.read(task, 0)!
+  expect(snapshot.reply).toMatchObject({ code: 'NEEDS_RECONCILIATION' })
+  expect(snapshot.events).toHaveLength(2048)
+  expect(snapshot.cursor).toBe(2051)
+  await rt.close()
+})
+test('a rejected async dispatch does not take down later clients', async () => {
+  const { dir, input, transport } = setup()
+  const service = await listener((home, env) => ({
+    ...client.openRuntime(home, env, transport),
+    submit: async () => {
+      throw Error('store offline')
+    },
+    recent: () => {
+      throw 'invalid'
+    },
+  }))(dir, {}, vi.fn<typeof fetch>())
+  try {
+    const ipc = client.runtimeClient(dir)
+    expect(await ipc.call({ op: 'submit', input })).toBe(true)
+    await expect(ipc.call({ op: 'recent', name: 'x' })).rejects.toThrow('BAD_REQUEST')
+  } finally {
+    await service.close()
+  }
+})
+
+test('a delayed subscriber can reconstruct the current draft past the live cursor window', async () => {
+  const { dir, input, task } = setup()
+  const native = client.openLibrary(dir, {})
+  const actor = native.open(identity)
+  const rt = runtimeFactory(() => ({
+    ...native,
+    open: () => ({
+      ...actor,
+      send: async (_s: string, _m: string, emit: (event: client.Event) => void) => {
+        emit({ type: 'text', text: 'prefix:' })
+        for (let i = 0; i < 2050; i++) emit({ type: 'text', text: 'x' })
+        return { type: 'done' as const, steps: 1, used: 1, output: 'ok' }
+      },
+    }),
+  }))(dir, {}, vi.fn<typeof fetch>())
+  await rt.submit(input)
+  const late = rt.read(task, 0)!
+  expect(late.events.flatMap((e) => (e.type === 'text' ? e.text : '')).join('')).toBe(
+    'prefix:' + 'x'.repeat(2050),
+  )
+  expect(rt.read(task, 2050)?.events).toEqual([{ type: 'text', text: 'x' }])
+  await rt.close()
+})
+test('cancelling while a write receipt is missing preserves uncertainty', async () => {
+  const { dir, input, task } = setup()
+  const native = client.openLibrary(dir, {})
+  const actor = native.open(identity)
+  const rt = runtimeFactory(() => ({
+    ...native,
+    open: () => ({
+      ...actor,
+      send: async (
+        _s: string,
+        _m: string,
+        emit: (event: client.Event) => void,
+        signal: AbortSignal,
+      ) => {
+        emit({ type: 'tool', name: 'fs.write', id: 'op', args: {} })
+        await once(signal, 'abort')
+        throw Error('interrupted')
+      },
+    }),
+  }))(dir, {}, vi.fn<typeof fetch>())
+  const sent = rt.submit(input)
+  rt.cancel(task)
+  await sent
+  expect(rt.read(task, 0)?.reply).toMatchObject({ code: 'NEEDS_RECONCILIATION' })
+  await rt.close()
+})
+test('the CLI endpoint can opt out of a workspace even if an earlier Chat host shared one', async () => {
+  const { open, task, input, transport } = setup()
+  const runtime = open()
+  transport.mockImplementation(async () => answer('ok'))
+  await runtime.submit(input)
+  await runtime.submit({ ...input, id: 'changed', localExec: false })
+  expect(String(transport.mock.calls[0]![1]!.body)).toContain('sandbox_exec')
+  expect(String(transport.mock.calls[1]![1]!.body)).not.toContain('sandbox_exec')
+  expect(runtime.read(task, 0)?.reply).toHaveProperty('type', 'done')
+  await runtime.close()
+})
+
+test('authorized writes transition from waiting for review to a matching receipt', async () => {
+  const { open, input, task, transport, dir } = setup()
+  const rt = open()
+  transport
+    .mockResolvedValueOnce(tool('fs_write', { path: 'package.json', content: '{}' }))
+    .mockResolvedValueOnce(answer('done'))
+  const pending = rt.submit(input)
+  await vi.waitFor(() => expect(rt.read(task, 0)?.events.at(-1)?.type).toBe('approval'))
+  const receipt = rt.read(task, 0)!.receipts[0]!
+  expect(receipt.state).toBe('review')
+  expect(rt.approve(task, receipt.id, true)).toBe(true)
+  await pending
+  expect(rt.read(task, 0)?.receipts).toMatchObject([{ id: receipt.id, state: 'returned' }])
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe('{}')
+  await rt.close()
+})
+
+test('a second client can lower the Critic ceiling and cannot exceed the host ceiling', async () => {
+  for (const [host, clientLimit] of [
+    ['8192', 0],
+    ['0', 8192],
+  ] as const) {
+    const { dir, input, transport } = setup()
+    const rt = client.openRuntime(dir, { FRIDAY_BEING_CRITIC_TOKENS: host }, transport)
+    transport.mockImplementation(async () => answer('detail '.repeat(30)))
+    await rt.submit(input)
+    await rt.submit({
+      ...input,
+      id: 'second',
+      message: 'request '.repeat(20),
+      criticTokens: clientLimit,
+    })
+    await rt.close()
+    expect(transport).toHaveBeenCalledTimes(2)
+  }
+})
+
+test('the journal distinguishes rejected HTTP attempts, received headers and a lost response', async () => {
+  const { open, input, transport } = setup()
+  transport
+    .mockResolvedValueOnce(new Response(null, { status: 429 }))
+    .mockResolvedValueOnce(answer('ok'))
+    .mockRejectedValueOnce(Error('disconnected'))
+  const runtime = open()
+  const lost = { ...input, id: 'lost' }
+  await runtime.submit(input)
+  await runtime.submit(lost)
+  await runtime.close()
+  const restarted = open()
+  try {
+    expect(restarted.read(input, 0)?.attempts).toEqual([
+      { id: 1, httpStatus: 429 },
+      { id: 2, httpStatus: 200 },
+    ])
+    expect(restarted.read(lost, 0)?.attempts).toEqual([{ id: 3, httpStatus: null }])
+    expect(transport).toHaveBeenCalledTimes(3)
+    restarted.forget(input.name, input.session)
+  } finally {
+    await restarted.close()
+  }
+  const journal = new DatabaseSync(join(input.cwd, '.friday', 'being', 'runtime.sqlite'))
+  expect(journal.prepare('SELECT * FROM attempts_v1').all()).toEqual([])
+  journal.close()
+})

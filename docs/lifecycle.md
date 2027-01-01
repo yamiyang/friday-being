@@ -44,7 +44,7 @@ The mailbox receives human messages, authorized peer messages, goal deadlines, s
 | --------- | ------------------------------------------------------- | -------------------------------------------------------------- |
 | Idle      | Retain durable state without an active worker           | An eligible event requests a wake-up                           |
 | Awake     | Review pending work, grants and budgets                 | Choose a run, maintenance or idle                              |
-| Working   | Advance an admitted goal using Friday Agent             | Finish, wait for a dependency or reconcile an uncertain action |
+| Working   | Advance an admitted goal using Friday Harness             | Finish, wait for a dependency or reconcile an uncertain action |
 | Waiting   | Keep a pending result, approval or budget condition     | A verified result or authorized change enables review          |
 | Sleeping  | Consolidate a bounded memory batch and optionally dream | Checkpoint, yield to a user or return to idle                  |
 | Suspended | Accept owner controls and settle prior obligations      | Explicit owner resume enables review                           |

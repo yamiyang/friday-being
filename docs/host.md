@@ -4,9 +4,9 @@
 
 ## Scope
 
-The CLI runs a local TypeScript library for one trusted user. The chat terminal and the optional foreground runner share a local SQLite database. Each CLI connection waits up to three seconds for a busy writer. The host selects the individual, the audience, the destination model and the allowed activities. Do not pass client-supplied scope, grants, receipts or budgets through to these methods. The [local clock](lifecycle.md#local-lifecycle-in-04) is opt-in. The host has no HTTP listener or Chat data import.
+The [personal runtime](runtime.md) hosts the owner turns of the CLI and personal Chat under one trusted OS account. It checks the local clock once per minute. Embedded hosts can still open the library directly in a separate data directory. The host selects the individual, audience, destination model and allowed activities. Keep scopes, grants, receipts and budgets under host control.
 
-The runtime depends on the public [Friday Agent SDK](https://github.com/yamiyang/friday) through a pinned local archive. The [CLI](../packages/being/src/cli.ts) uses the SDK's OpenAI-compatible provider, tool dispatch and authorization loop. The CLI and the personal client both create a [shared local workspace](cli.md#shared-localbody) by default.
+The runtime depends on the public [Friday Harness SDK](https://github.com/yamiyang/friday) through a pinned local archive. The [CLI](../packages/being/src/cli.ts) uses the SDK's OpenAI-compatible provider, tool dispatch and authorization loop. The CLI and the personal client both create a [shared local workspace](cli.md#shared-localbody) by default.
 
 ## Body access
 
@@ -26,7 +26,7 @@ Call `connection.connect(options)` to let the Being talk with [contacts](contact
 
 Opening an identity for inspection never grants file access. A new conversation replaces the previous grant. Use `FRIDAY_LOCAL_EXEC=0` to disable commands or `FRIDAY_BEING_BODY=none` to omit the workspace.
 
-`library.bodies` passes through Friday Agent's [transfer interface](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#transfer-bodies-to-an-agent). Call `bodies.list(name)` to read every Body and what one individual may do with it. `bodies.transfer(name, relationship, hours?, body?)` changes one, and the Body defaults to `local`. Agent saves the choice, applies expiry and issues or revokes grants. Being adds only the individual's identity and the host opt-outs. Transfer access only for an explicit choice by the authenticated owner and never expose it to the model. See the [modes](cli.md#change-what-friday-may-do).
+`library.bodies` passes through Friday Harness's [transfer interface](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#transfer-bodies-to-an-agent). Call `bodies.list(name)` to read every Body and what one individual may do with it. `bodies.transfer(name, relationship, hours?, body?)` changes one, and the Body defaults to `local`. Agent saves the choice, applies expiry and issues or revokes grants. Being adds only the individual's identity and the host opt-outs. Transfer access only for an explicit choice by the authenticated owner and never expose it to the model. See the [modes](cli.md#change-what-friday-may-do).
 
 ## Display a turn
 
@@ -43,7 +43,7 @@ A failed `send` returns `{ type: 'error', code, text, retry }`. Show `text` unch
 
 ## Long conversations
 
-Each session and audience has its own stored conversation. Friday Agent [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests and decides when the record must go.
+Each session and audience has its own stored conversation. Friday Harness [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests and decides when the record must go.
 
 Being prepares summaries ahead of time. When history passes 60 percent of its room, or after a turn grows the conversation, it condenses older turns and tool results in the background. The next request uses the prepared block. Recent history and summaries each target 15 percent of the remaining space after required input, leaving about 70 percent free. The newest tool result can exceed that target. A turn waits for an in-flight preparation or falls back to a blocking summary only when no prepared block is sufficient.
 

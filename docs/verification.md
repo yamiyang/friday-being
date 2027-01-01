@@ -2,7 +2,11 @@
 
 [Friday Being](../README.md) / Verification
 
-Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Friday Agent SDK. All model responses are synthetic. The unit gate covers the seventeen executable TypeScript sources under `packages/being/src`. The SDK, development scripts, examples and independent checks are outside these counters.
+Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Friday Harness SDK. All model responses are synthetic. The unit gate covers the nineteen executable TypeScript sources under `packages/being/src`. The SDK, development scripts, examples and independent checks are outside these counters.
+
+## Personal runtime
+
+The runtime build passed 317 unit cases across 19 executable source files with 100% statements, branches, functions and lines. Ten independent checks also passed. The tests use temporary homes, mock providers, real local sockets and SQLite. Regression cases include overlapping starts, conflicting IDs, concurrent individuals, interrupted writes, stale approvals, disconnect versus cancel, one-shot channel delivery, local workspace restrictions and per-client Critic ceilings.
 
 ## Test-first record
 

@@ -17,15 +17,15 @@ A **Being** is an individual with a stable identity, a private history and a lif
 | Being        | One owner-scoped individual, potentially active for years                                              |
 | Conversation | A sequence of messages with a particular audience. An individual may participate in several.           |
 | Goal         | A desired outcome with an origin, priority, review time and stopping condition. It may span many runs. |
-| Run          | A bounded unit of work executed by Friday Agent. A maintenance run may have no conversation.           |
+| Run          | A bounded unit of work executed by Friday Harness. A maintenance run may have no conversation.           |
 | Worker       | A replaceable process that holds temporary authority to advance the individual                         |
-| Body         | A local, containerized or remote execution environment selected through Friday Agent                   |
+| Body         | A local, containerized or remote execution environment selected through Friday Harness                   |
 
 A run may end while its goal remains open. A conversation may be deleted while the individual continues to exist. Deleting an individual must revoke its execution rights and invalidate its private state according to the owner's retention policy.
 
 ## Dependency direction
 
-Applications use Being to work with persistent individuals. Being consumes the public Friday Agent SDK. Friday Agent must remain independently usable.
+Applications use Being to work with persistent individuals. Being consumes the public Friday Harness SDK. Friday Harness must remain independently usable.
 
 ```mermaid
 flowchart TB
@@ -40,7 +40,7 @@ flowchart TB
       Observation["Committed observations"] --> Memory
       Observation --> Psyche
     end
-    Context --> SDK["Friday Agent SDK"]
+    Context --> SDK["Friday Harness SDK"]
     Direct["Standalone Agent clients"] --> SDK
     SDK --> Provider["Model provider"]
     SDK --> Body["Policy and Body execution"]
@@ -49,7 +49,7 @@ flowchart TB
 
 The **Brain** is the reasoning role in an Agent run. Being supplies identity, relevant memories and goals. **Psyche** interprets evidence and adjusts attention and preferences locally. A private actor can request a [qualitative impression](psyche.md#self-observation-and-attention-in-05) through `introspect`. The host keeps state and scoring rules out of the actor’s system message. **Memory** stores the individual's history and links to shared knowledge. The **Body** carries out approved actions. Being never reimplements the model loop, tool authorization or sandbox.
 
-### What belongs in Friday Agent
+### What belongs in Friday Harness
 
 The general runtime owns one run's state machine, prompt assembly, model transport, per-run limits, tool approval, receipt handling, Skills, MCP integration and Body adapters. Applications that only need a coding agent can stop there.
 
@@ -70,7 +70,7 @@ Existing Chat data needs an authorized import. Preserve conversation boundaries,
 1. The host authenticates the sender and binds the tenant, individual, audience and purpose. The mailbox persists a unique event ID.
 2. The scheduler acquires the individual's current lease. It checks suspension, pending operations, wake policy and the appropriate budget.
 3. Memory builds an authorized index. Psyche can influence the order of eligible choices. The host supplies approved capabilities and an upper bound for the run.
-4. Friday Agent performs the run. A write with a missing receipt remains uncertain. Being records that uncertainty and requests reconciliation before any repeat.
+4. Friday Harness performs the run. A write with a missing receipt remains uncertain. Being records that uncertainty and requests reconciliation before any repeat.
 5. The service applies verified observations once, settles usage and schedules any follow-up. Delivery, memory updates and evaluation each have distinct deduplication keys.
 6. The worker releases its lease. The next worker can resume from durable state without replaying a model call or external action.
 
@@ -83,7 +83,7 @@ A failed model call is evidence about that attempt. It does not prove that a pre
 | Transcript               | What did the participants see?                    | Conversation service                 |
 | Context view             | What may this model see on this turn?             | Context builder under current policy |
 | Memory graph             | What does this individual know, infer or dispute? | Versioned memory service             |
-| Run journal and receipts | Which operations were admitted and observed?      | Friday Agent and the execution host  |
+| Run journal and receipts | Which operations were admitted and observed?      | Friday Harness and the execution host  |
 | Lifecycle log and ledger | Why did the individual wake and spend resources?  | Being scheduler and budget service   |
 
 The in-memory run journal in the upstream SDK cannot provide a durable lifetime on its own. A persistent host must preserve operation identities and verified receipts across crashes. Until reliable recovery is available, unresolved operations stop for review.
@@ -98,7 +98,7 @@ Multiple machines can resolve the same versioned capability catalog. Local crede
 
 ## First milestone
 
-Build the smallest experiment that can disprove the design. Use a local private graph, a read-only team fixture, a virtual clock and a scripted Friday Agent adapter. The fixture represents an already approved team rule. Publication and distributed scheduling come later.
+Build the smallest experiment that can disprove the design. Use a local private graph, a read-only team fixture, a virtual clock and a scripted Friday Harness adapter. The fixture represents an already approved team rule. Publication and distributed scheduling come later.
 
 1. Alice records a missing receipt. Her next turn sees the entry immediately.
 2. A verified result supersedes the uncertainty. Duplicate delivery leaves one update.

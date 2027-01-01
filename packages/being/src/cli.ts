@@ -9,10 +9,12 @@ import {
   type CompatibleOptions,
   type ModelProvider,
 } from 'fridai-sdk'
-import { openPersonal, personalBodies } from './personal.js'
+import type { runtimeClient } from './client.js'
+import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 
 interface Host {
   home: string
+  runtime?: () => Promise<ReturnType<typeof runtimeClient>>
   cwd: string
   interactive?: boolean
   env: Record<string, string | undefined>
@@ -24,7 +26,7 @@ interface Host {
   transport?: CompatibleOptions['transport']
 }
 const help =
-  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
+  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | serve | shutdown | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
 // A shell-independent credential reference must be bound to the saved destination.
 function fromKeychain(home: string, lookup: Host['keychain'], baseURL: string, apiKeyEnv: string) {
   const file = join(home, '.friday', 'being', 'keychain.json')
@@ -75,7 +77,7 @@ function connect({ home, env, transport, keychain }: Host) {
     timeoutMs,
     allowTextStop: true,
   }
-  const upstream = openAICompatible(shared)
+  const upstream = openAICompatible({ ...shared, retryRejected: true })
   const reviewer = openAICompatible({ ...shared, model: env.FRIDAY_BEING_CRITIC_MODEL || model })
   let failure = ''
   const provider: ModelProvider = {
@@ -87,7 +89,7 @@ function connect({ home, env, transport, keychain }: Host) {
       }
     },
   }
-  return { provider, reviewer, failure: () => failure }
+  return { config: shared, provider, reviewer, failure: () => failure }
 }
 
 export async function main(argv: string[], host: Host): Promise<number> {
@@ -108,6 +110,10 @@ export async function main(argv: string[], host: Host): Promise<number> {
       (
         {
           chat: 1,
+          turns: 1,
+          inspect: 3,
+          cancel: 3,
+          resolve: 4,
           run: 2,
           psyche: 1,
           sleep: 1,
@@ -135,6 +141,27 @@ export async function main(argv: string[], host: Host): Promise<number> {
   let error = 'Cannot open the personal SQLite store.'
   try {
     const name = host.env.FRIDAY_BEING_NAME ?? 'Friday'
+    if (
+      command === 'turns' ||
+      command === 'inspect' ||
+      command === 'cancel' ||
+      command === 'resolve'
+    ) {
+      error = 'Unable to contact the local Being runtime.'
+      const client = await host.runtime!()
+      const task = { name, session: arg!, id: value! }
+      const result = await client.call(
+        command === 'turns'
+          ? { op: 'recent', name }
+          : command === 'inspect'
+            ? { op: 'read', task, after: 0 }
+            : command === 'resolve'
+              ? { op: 'resolve', task, note: argv[3]! }
+              : { op: 'cancel', task },
+      )
+      print(JSON.stringify(result))
+      return 0
+    }
     const root = join(host.home, '.friday', 'being')
     mkdirSync(root, { recursive: true, mode: 0o700 })
     const path = join(root, 'memory.sqlite')
@@ -259,6 +286,37 @@ export async function main(argv: string[], host: Host): Promise<number> {
     async function send(user: string) {
       last = undefined
       const event = host.uuid()
+      if (host.runtime) {
+        error = 'Unable to reach the shared Being. Check friday-being turns before sending again.'
+        const client = await host.runtime()
+        const task = { name, session: view.session, id: event }
+        const controller = new AbortController()
+        const reply = await client.send(
+          {
+            ...task,
+            identity: person.profile(),
+            cwd: host.cwd,
+            model: model.config,
+            message: user,
+            ...workspaceRestrictions(host.env, mode),
+          },
+          (e) => {
+            if (e.type === 'approval') {
+              void review(e, controller.signal)
+                .then((allow) => client.call({ op: 'approve', task, id: e.id, allow }))
+                .catch(() => controller.abort())
+            }
+          },
+          controller.signal,
+        )
+        if (reply.type === 'error') {
+          print(reply.code + ' · ' + reply.text)
+          return command === 'chat' ? 0 : 1
+        }
+        last = { event, revision: 0 }
+        print(reply.output.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''))
+        return 0
+      }
       const result = await person.send(
         { ...view, event, domain, user },
         model.provider,
@@ -301,7 +359,11 @@ export async function main(argv: string[], host: Host): Promise<number> {
           result.event +
           '.',
       )
-      print('Available output tokens: ' + (person.balance().interactive ?? 'unlimited') + '. No automatic retry.')
+      print(
+        'Available output tokens: ' +
+          (person.balance().interactive ?? 'unlimited') +
+          '. No automatic retry.',
+      )
       return command === 'chat' ? 0 : 1
     }
     const reader = createInterface({

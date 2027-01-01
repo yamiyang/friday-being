@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { openPersonal, personalBodies } from './personal.js'
+import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 import type { BodyAccess, Display } from './index.js'
 import { durableTasks } from './tasks.js'
 import {
@@ -93,9 +93,16 @@ export function openLibrary(home: string, env: NodeJS.ProcessEnv, cwd = resolve(
     list,
     // The owner's Agent interface, passed through unchanged.
     bodies: { list: bodies.list, inspect: bodies.inspect, transfer: bodies.transfer },
-    open: (identity: Identity, config?: Provider) =>
-      connectBeing(db, identity, env, bodies, resources, config, (verify) =>
-        personalBodies(home, env, cwd, Date.now, { verify }),
+    open: (identity: Identity, config?: Provider, mode?: string) =>
+      connectBeing(
+        db,
+        identity,
+        env,
+        bodies,
+        resources,
+        config,
+        (verify) => personalBodies(home, env, cwd, Date.now, { verify }),
+        mode,
       ),
     close: () => {
       for (const release of resources) void release()
@@ -168,6 +175,7 @@ function connectBeing(
   resources: Set<() => Promise<void>>,
   config: Provider | undefined,
   lend: (verify: VerifyOwner) => BodyTransfers,
+  mode?: string,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const reviewer =
@@ -177,7 +185,7 @@ function connectBeing(
       model: env.FRIDAY_BEING_CRITIC_MODEL || config.model,
       allowTextStop: true,
     })
-  const person = openPersonal(db, identity, env, bodies, Date.now, reviewer)
+  const person = openPersonal(db, identity, env, bodies, Date.now, reviewer, mode)
   const { scope } = person
   const space = JSON.stringify([scope.tenant, scope.owner, scope.id])
   function inspect(session: string) {
@@ -226,7 +234,7 @@ function connectBeing(
     pending.finish(allow)
     return true
   }
-  const actor = config && openAICompatible({ ...config, allowTextStop: true })
+  const actor = config && openAICompatible({ ...config, retryRejected: true, allowTextStop: true })
   // The owner and the contacts share one Being, so their turns run one after another.
   let lane: Promise<unknown> = Promise.resolve()
   let own = false
@@ -291,13 +299,15 @@ function connectBeing(
     user: string,
     emit: (event: Event) => void,
     signal: AbortSignal,
+    event: string = randomUUID(),
+    channel: Pick<Social, 'tools' | 'recipient'> | undefined = social,
   ): Promise<Reply> {
     if (!config) throw Error('MISSING_PROVIDER')
     if (busy())
       return { type: 'error', code: 'BUSY', text: explainError('BUSY', user)!, retry: true }
     own = true
     try {
-      return await alone(() => run(session, user, emit, signal))
+      return await alone(() => run(session, user, emit, signal, event, channel))
     } finally {
       own = false
     }
@@ -307,6 +317,8 @@ function connectBeing(
     user: string,
     emit: (event: Event) => void,
     signal: AbortSignal,
+    event: string,
+    channel: Pick<Social, 'tools' | 'recipient'> | undefined,
   ): Promise<Reply> {
     let acted = false
     function fail(code: string): Reply {
@@ -370,7 +382,7 @@ function connectBeing(
           '本机终端，命令可访问工作区之外的文件',
           'Terminal on this computer. Commands can reach files outside the workspace',
         )
-      const contact = name === 'contact.send' && social?.recipient(args.to!)
+      const contact = name === 'contact.send' && channel?.recipient(args.to!)
       if (!contact) return undefined
       return contact.endToEnd
         ? localize(
@@ -407,12 +419,12 @@ function connectBeing(
     let access: BodyAccess | undefined
     try {
       access = person.access(session, review)
-      if (social) access = { review, ...access, tools: [social.tools] }
+      if (channel) access = { review, ...access, tools: [channel.tools] }
     } catch {
       return fail('BODY_UNAVAILABLE')
     }
     const result = await person.send(
-      { user, session, domain, event: randomUUID(), audience: 'owner' },
+      { user, session, domain, event, audience: 'owner' },
       counted,
       signal,
       access,
@@ -431,10 +443,15 @@ function connectBeing(
     get tools() {
       return [...person.tools(), ...(social?.tools.tools.map(({ name }) => name) ?? [])]
     },
+    restrictions: workspaceRestrictions(env, mode),
+    get channel() {
+      return social
+    },
     approve,
     connect,
     send,
     inspect,
+    tick: person.tick,
     endSession: person.endSession,
     drain: async () => {
       await disconnect?.()
@@ -446,3 +463,10 @@ function connectBeing(
     viewing: (session: string) => current === session,
   }
 }
+
+import { runtimeFactory } from './runtime.js'
+export const openRuntime = runtimeFactory(openLibrary)
+export type { Submission, TurnKey } from './runtime.js'
+import { listener } from './ipc.js'
+export { runtimeClient, ensureRuntime } from './ipc.js'
+export const listenRuntime = listener(openRuntime)

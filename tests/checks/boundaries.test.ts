@@ -17,7 +17,20 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
         fileName === 'fridai-sdk/a2a'
       )
         continue
-      if (path === 'packages/being/src/client.ts' && ['node:fs', 'node:path'].includes(fileName))
+      if (path === 'packages/being/src/runtime.ts' && fileName === 'node:async_hooks') continue
+      if (
+        path === 'packages/being/src/ipc.ts' &&
+        ['node:net', 'node:timers/promises'].includes(fileName)
+      )
+        continue
+      if (
+        [
+          'packages/being/src/client.ts',
+          'packages/being/src/ipc.ts',
+          'packages/being/src/runtime.ts',
+        ].includes(path) &&
+        ['node:fs', 'node:path'].includes(fileName)
+      )
         continue
       if (
         path === 'packages/being/src/cli.ts' &&

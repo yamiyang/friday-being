@@ -88,6 +88,7 @@ export interface SocialOptions {
   replyWaitMs?: number
 }
 export interface Social {
+  contacts: SocialOptions['contacts']
   tools: ToolProvider
   /** Who would receive a message, and whether only that contact could read it. */
   recipient(id: string): { name: string; endToEnd: boolean } | undefined
@@ -451,6 +452,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
   }
   return {
     tools,
+    contacts,
     recipient(id) {
       const entry = find(id)
       return entry?.open

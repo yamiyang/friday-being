@@ -1,7 +1,7 @@
 <div align="center">
   <h1>Friday Being</h1>
   <p><strong>Give an agent a life beyond a single conversation.</strong></p>
-  <p><a href="https://github.com/yamiyang/friday">Friday Agent</a> &nbsp;·&nbsp; <strong>Friday Being</strong> &nbsp;·&nbsp; <a href="https://github.com/yamiyang/friday-chat">Friday Chat</a></p>
+  <p><a href="https://github.com/yamiyang/friday">Friday Harness</a> &nbsp;·&nbsp; <strong>Friday Being</strong> &nbsp;·&nbsp; <a href="https://github.com/yamiyang/friday-chat">Friday Chat</a></p>
   <p><a href="https://github.com/yamiyang/friday-being/actions/workflows/core.yml"><img src="https://github.com/yamiyang/friday-being/actions/workflows/core.yml/badge.svg?branch=main" alt="Build and tests on main"></a></p>
 </div>
 
@@ -32,13 +32,13 @@ pnpm start
 
 **Shared LocalBody is on by default.** Launch in a trusted project. Ordinary file edits persist. File contents may reach your provider. Host commands can reach outside the project. Use `friday-being --no-body` for conversation without workspace tools. [Review permissions](docs/cli.md#shared-localbody)
 
-Type `/psyche` to inspect the next turn, `/critic` to see review costs, or `/exit` to quit. [Install the global command](docs/cli.md#install-the-terminal-command) to run `friday-being start` in another terminal for scheduled rest.
+Type `/psyche` to inspect the next turn, `/critic` to see review costs, or `/exit` to quit. The CLI and Friday Chat discover the same [personal runtime](docs/runtime.md). It starts on demand and keeps the clock running after you close either client. Use `friday-being turns` to find a task and `friday-being shutdown` to stop an idle runtime.
 
 > **Privacy and cost.** Local memory and [conversations](docs/host.md#long-conversations), including file contents and command output the agent has read, are stored in plaintext SQLite readable only by your account. Your provider can receive recalled evidence and excerpts for automatic reviews. The Critic has a separate daily budget. Set `FRIDAY_BEING_CRITIC_TOKENS=0` to disable it. [Budget controls](docs/host.md#budget-boundaries)
 
 ## The Friday ecosystem
 
-[Friday Agent](https://github.com/yamiyang/friday) executes each task. **Friday Being** carries experience between tasks. [Friday Chat](https://github.com/yamiyang/friday-chat) lets you talk to several agents and inspect their memories in a browser.
+[Friday Harness](https://github.com/yamiyang/friday) executes each task. **Friday Being** carries experience between tasks. [Friday Chat](https://github.com/yamiyang/friday-chat) lets you talk to several agents and inspect their memories in a browser.
 
 The personal edition of Chat imports `friday-being/client`. It shares the CLI’s local identities, memories, budgets and [workspace policy](docs/cli.md#shared-localbody). Each session gets its own authorization. Chat stores transcripts separately and forwards decisions to Being.
 

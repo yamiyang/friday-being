@@ -139,7 +139,7 @@ test.each([
   [409, 'PROVIDER_REQUEST', /rejected the request/],
 ] as const)('holds only failed native reservations for HTTP %i', async (status, code, text) => {
   const { transport, connect } = fixture()
-  transport.mockResolvedValueOnce(new Response('private', { status }))
+  transport.mockImplementation(async () => new Response('private', { status }))
   const p = connect()
   expect(await p.send('one', 'test', vi.fn(), signal)).toEqual(failure(code, text))
   expect(p.busy()).toBe(false)
@@ -641,12 +641,16 @@ test('a failure after a possible action warns the reader and offers no retry', a
   transport
     .mockResolvedValueOnce(toolCall('fs_write', { path: 'a.txt', content: 'a' }))
     .mockResolvedValueOnce(broken())
+    .mockResolvedValueOnce(broken())
+    .mockResolvedValueOnce(broken())
   expect(await p.send('one', '保存', vi.fn(), signal)).toEqual(
     failure('PROVIDER_UNAVAILABLE', /暂时不可用.*操作可能已执行。请先检查结果。$/, false),
   )
   // Reading changes nothing, so sending the message again is safe.
   transport
     .mockResolvedValueOnce(toolCall('fs_read', { path: 'a.txt' }))
+    .mockResolvedValueOnce(broken())
+    .mockResolvedValueOnce(broken())
     .mockResolvedValueOnce(broken())
   expect(await p.send('one', '读取', vi.fn(), signal)).toEqual(
     failure('PROVIDER_UNAVAILABLE', /^模型服务暂时不可用，请稍后重试。$/),
@@ -775,6 +779,8 @@ test('after a failed turn the next message knows what was asked and done', async
   transport
     .mockResolvedValueOnce(toolCall('fs_write', { path: 'plan.txt', content: 'step one' }))
     .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
     .mockResolvedValueOnce(answer('continued'))
   expect(await p.send('one', '搭建网站', vi.fn(), signal)).toMatchObject({ type: 'error' })
   expect(await p.send('one', '继续', vi.fn(), signal)).toMatchObject({ type: 'done' })
@@ -785,4 +791,27 @@ test('after a failed turn the next message knows what was asked and done', async
     'This turn stopped before an answer. Reason: The model service is unavailable',
   )
   expect(history).toContain('plan.txt')
+})
+
+test('one owner turn survives a temporary rejection without a second user input', async () => {
+  const { connect, transport } = fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  transport
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(answer())
+  const p = connect()
+  expect(await p.send('one', 'hello', vi.fn(), signal)).toMatchObject({ type: 'done', steps: 1 })
+  expect(transport.mock.calls[0]![1]!.body).toBe(transport.mock.calls[1]![1]!.body)
+})
+
+test('a trusted client forwards the local opt-outs even when attached to another launcher', () => {
+  expect(fixture().connect().restrictions).toEqual({ localExec: true })
+  expect(
+    fixture({ FRIDAY_BEING_BODY: 'none', FRIDAY_LOCAL_EXEC: '0' }).connect().restrictions,
+  ).toEqual({ mode: '--no-body', localExec: false })
+})
+
+test('the personal client forwards its configured daily Critic ceiling', () => {
+  expect(fixture({ FRIDAY_BEING_CRITIC_TOKENS: '0' }).connect().restrictions).toMatchObject({
+    criticTokens: 0,
+  })
 })

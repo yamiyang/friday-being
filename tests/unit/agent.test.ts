@@ -24,7 +24,7 @@ const note = {
   detail: 'lost response',
   status: 'uncertain' as const,
 }
-test('the acting model sees the identity and index, requests evidence through Friday Agent and pays once', async () => {
+test('the acting model sees the identity and index, requests evidence through Friday Harness and pays once', async () => {
   const db = new DatabaseSync(':memory:')
   const a = openBeing(db, options)
   a.record(note)

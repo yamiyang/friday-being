@@ -312,3 +312,35 @@ test('a refused turn does not block the turns after it', async () => {
   transport.mockResolvedValueOnce(text('fine'))
   expect(await being.send('s', 'hi', () => {}, never)).toMatchObject({ output: 'fine' })
 })
+
+import { listenRuntime, runtimeClient } from '../../packages/being/src/client.js'
+test('a runtime turn uses the connected Being channel without giving the service its signing key', async () => {
+  const { being, options, transport, cwd } = setup()
+  await being.connect(options)
+  const server = await listenRuntime(join(cwd, '..'), {}, transport)
+  const runtime = runtimeClient(join(cwd, '..'))
+  const task = { name: identity.name, id: 'task', session: 'one' }
+  const events: Event[] = []
+  try {
+    transport
+      .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi' } }))
+      .mockResolvedValueOnce(text('answered'))
+    const reply = await runtime.send(
+      { ...task, cwd, model, identity, message: 'say hi' },
+      (e) => {
+        events.push(e)
+        if (e.type === 'approval') void runtime.call({ op: 'approve', task, id: e.id, allow: true })
+      },
+      never,
+      being.channel,
+    )
+    expect(seen(transport, 0)).toContain('contact_send')
+    expect(reply).toMatchObject({ type: 'done', output: 'answered' })
+    expect(seen(transport, 1)).toContain('hello from bob')
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'approval', note: expect.stringMatching(/Bob.*encrypted/) }),
+    )
+  } finally {
+    await server.close()
+  }
+})

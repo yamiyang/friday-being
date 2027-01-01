@@ -28,7 +28,12 @@ function session(keychain?: (service: string, account: string) => string, clock 
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'config.json'), value)
   }
-  async function run(args: string[], vars: Record<string, string | undefined> = env, input = '') {
+  async function run(
+    args: string[],
+    vars: Record<string, string | undefined> = env,
+    input = '',
+    runtime?: () => Promise<ReturnType<typeof runtimeClient>>,
+  ) {
     let output = ''
     const stdout = new Writable({
       write(data, _, done) {
@@ -46,6 +51,7 @@ function session(keychain?: (service: string, account: string) => string, clock 
       uuid: () => 'event-' + ++id,
       transport,
       keychain,
+      runtime,
     })
     return { output, code }
   }
@@ -149,18 +155,21 @@ test('without a valid profile the command fails before opening a connection and 
 })
 test('after an interrupted turn the CLI can spend the remaining allowance without retrying', async () => {
   const { run, transport } = session()
-  transport.mockResolvedValueOnce(new Response('', { status: 503 }))
+  transport
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
   const first = await run(['run', 'hello'])
   expect(first.code).toBe(1)
   expect(first.output).toContain('http_503')
-  expect(transport).toHaveBeenCalledOnce()
+  expect(transport).toHaveBeenCalledTimes(3)
   const status = JSON.parse((await run(['status'], {})).output)
   expect(status.interactive).toBeNull()
   expect(status.pending).toBeNull()
   expect(status.held).toEqual([{ event: 'event-2', activity: 'interactive', reserved: 614400 }])
   expect((await run(['run', 'new message'])).output).toContain('ready')
-  expect(transport).toHaveBeenCalledTimes(2)
-  expect(String(transport.mock.calls[1]![1]!.body)).not.toContain('hello')
+  expect(transport).toHaveBeenCalledTimes(4)
+  expect(String(transport.mock.calls[3]![1]!.body)).not.toContain('hello')
   const settled = await run(['reconcile', 'event-2', '10'], {})
   expect(settled.code).toBe(0)
   expect(JSON.parse(settled.output)).toMatchObject({ interactive: null, held: [] })
@@ -234,7 +243,10 @@ test('low funds halt chat before the request and invalid tool arguments never be
 }, 60000)
 test('a blank settlement cannot release a pending reservation', async () => {
   const { run, transport } = session()
-  transport.mockResolvedValueOnce(new Response('', { status: 503 }))
+  transport
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
   await run(['run', 'hello'])
   const { held } = JSON.parse((await run(['status'], {})).output)
   const pending = held[0].event
@@ -849,4 +861,94 @@ test('the terminal names every lent Body and warns when nothing is lent', async 
   expect((await run([], vars, '/exit\n')).output).toContain('No Body · nothing is lent')
   const closed = { ...vars, FRIDAY_BEING_BODY: 'none' }
   expect((await run([], closed, '/exit\n')).output).toMatch(/^No Body$/m)
+})
+
+test('a temporary rate limit is handled inside the same CLI turn', async () => {
+  const { run, transport } = session()
+  transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+  expect((await run(['run', 'hello'])).output).toContain('ready')
+  expect(transport.mock.calls[0]![1]!.body).toBe(transport.mock.calls[1]![1]!.body)
+})
+
+import { listenRuntime, runtimeClient } from '../../packages/being/src/client.js'
+test('CLI and runtime clients observe one execution including explicit review and terminal inspection', async () => {
+  const { home, run, transport } = session()
+  const rt = await listenRuntime(home, {}, transport)
+  const client = runtimeClient(home)
+  const shared = () => Promise.resolve(client)
+  try {
+    const first = await run(['run', '--no-body', 'hello'], env, '', shared)
+    expect(first.output).toContain('ready')
+    expect(await client.call({ op: 'recent', name: 'Friday' })).toMatchObject([
+      { state: 'done', id: 'event-2' },
+    ])
+    expect((await run(['turns'], {}, '', shared)).output).toContain('event-2')
+    expect((await run(['inspect', 'event-1', 'event-2'], {}, '', shared)).output).toContain('ready')
+    expect((await run(['cancel', 'event-1', 'event-2'], {}, '', shared)).output).toContain('false')
+    expect((await run(['resolve', 'event-1', 'event-2', 'note'], {}, '', shared)).output).toContain(
+      'false',
+    )
+    transport.mockResolvedValueOnce(
+      Response.json({
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              tool_calls: [
+                {
+                  type: 'function',
+                  id: 'one',
+                  function: { name: 'sandbox_exec', arguments: '{"command":"printf unsafe"}' },
+                },
+              ],
+            },
+          },
+        ],
+        usage: { completion_tokens: 1, prompt_tokens: 2 },
+      }),
+    )
+    expect((await run(['run', 'command'], env, '', shared)).output).toMatch(/declined/)
+  } finally {
+    await rt.close()
+  }
+})
+
+test('a disconnected approval channel stops that command but keeps the terminal open', async () => {
+  const { home, run } = session()
+  const rt = runtimeClient(home)
+  const shared = () =>
+    Promise.resolve({
+      ...rt,
+      call: async () => {
+        throw Error('offline')
+      },
+      send: async (
+        _input: unknown,
+        emit: (event: import('../../packages/being/src/client.js').Event) => void,
+        signal: AbortSignal,
+      ) => {
+        emit({ type: 'approval', name: 'sandbox.exec', args: { command: 'cmd' }, id: 'id' })
+        await vi.waitFor(() => expect(signal.aborted).toBe(true))
+        return { type: 'error' as const, code: 'STOP', text: 'Stopped' }
+      },
+    })
+  const result = await run(['chat'], env, 'hello\n/exit\n', shared)
+  expect(result).toMatchObject({ code: 0, output: expect.stringContaining('Stopped') })
+})
+
+test('a CLI workspace opt-out cannot be relaxed by a shared service', async () => {
+  const { home, run, transport } = session()
+  const service = await listenRuntime(home, {}, transport)
+  try {
+    const result = await run(
+      ['run', 'hello'],
+      { ...env, FRIDAY_BEING_BODY: 'none' },
+      '',
+      async () => runtimeClient(home),
+    )
+    expect(result.code).toBe(0)
+    expect(String(transport.mock.calls[0]![1]!.body)).not.toContain('fs_write')
+  } finally {
+    await service.close()
+  }
 })

@@ -8,7 +8,21 @@ import {
 import { DEFAULT_STEPS, openBeing, type BodyAccess, type Identity } from './index.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
 
-// Agent owns the transfer of every Body. Being only supplies this host's settings.
+export function workspaceRestrictions(env: NodeJS.ProcessEnv, mode?: string) {
+  return {
+    localExec: (env.FRIDAY_LOCAL_EXEC ?? '1') === '1',
+    criticTokens:
+      env.FRIDAY_BEING_CRITIC_TOKENS === undefined
+        ? undefined
+        : Number(env.FRIDAY_BEING_CRITIC_TOKENS),
+    mode:
+      env.FRIDAY_BEING_BODY === 'none'
+        ? ('--no-body' as const)
+        : (mode as '--trust' | '--no-body' | undefined),
+  }
+}
+
+// Harness owns the transfer of every Body. Being only supplies this host's settings.
 export function personalBodies(
   home: string,
   env: NodeJS.ProcessEnv,

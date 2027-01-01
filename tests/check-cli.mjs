@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 const cwd = mkdtempSync(join(tmpdir(), 'being-install-'))
+const cli = join(cwd, 'bin/friday-being')
 const env = {
   PATH: process.env.PATH,
   HOME: cwd,
@@ -28,7 +29,6 @@ try {
     '--ignore-scripts',
     archive,
   ])
-  const cli = join(cwd, 'bin/friday-being')
   assert.match(run(cli, ['--help']), /chat/)
   const profile = join(cwd, '.friday')
   mkdirSync(profile, { recursive: true })
@@ -120,10 +120,11 @@ try {
   assert.match(run(cli, ['chat'], 'save\n/exit\n'), /stored/)
   assert.equal(JSON.parse(run(cli, ['life'])).phase, 'awake')
   assert.equal(run(cli, ['run', 'recall']).trim(), 'found')
+  assert.equal(JSON.parse(run(cli, ['turns'])).length, 2)
   assert.equal(JSON.parse(run(cli, ['status'])).interactive, null)
   assert.match(run(cli, ['memory']), /favorite-color/)
   const continued = run(cli, ['chat'], 'interrupt\nnext\n/exit\n')
-  assert.match(continued, /http_503[\s\S]*found/)
+  assert.match(continued, /PROVIDER_UNAVAILABLE[\s\S]*found/)
   const status = JSON.parse(run(cli, ['status']))
   assert.equal(status.pending, null)
   assert.equal(status.held.length, 1)
@@ -152,5 +153,10 @@ try {
     'Offline CLI installation, SSE, introspection, tool approval, restart, Critic and budget checks passed.',
   )
 } finally {
-  rmSync(cwd, { recursive: true, force: true })
+  try {
+    if (existsSync(join(cwd, '.friday/being/r.sock')))
+      assert.match(run(cli, ['shutdown']), /Runtime stopped/)
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
 }

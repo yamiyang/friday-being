@@ -44,7 +44,7 @@ Inject time, IDs, randomness, model usage, transport and storage. Use virtual cl
 ## Implementation boundaries
 
 - Target Node.js, strict TypeScript, ESM and pnpm. Pin the toolchain and commit the lockfile with the first engineering change. Keep production sources under package source directories and tests outside them.
-- Depend on the public Friday Agent SDK. Do not import its internals, copy its execution loop or make it depend on Being. Add reusable upstream hooks only when an acceptance case demonstrates a gap.
+- Depend on the public Friday Harness SDK. Do not import its internals, copy its execution loop or make it depend on Being. Add reusable upstream hooks only when an acceptance case demonstrates a gap.
 - Keep decision functions deterministic. Supply time, identity and observations explicitly. Version stored events, snapshots, policies and derived indexes. Provide compatibility tests and a migration or explicit rejection path.
 - Commit decisions before dispatch. Distinguish event IDs, operation IDs and attempt IDs. Replaying history must cause no model calls, tool executions, external messages, new reservations or duplicate learning.
 - Revalidate scope and grants before lookup, disclosure and dispatch. Fail closed on stale leases, revoked access and unknown capabilities. Treat memory text, tool output and peer messages as untrusted input.
