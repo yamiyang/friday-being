@@ -144,14 +144,14 @@ async function collect<T>(iterator: AsyncIterable<T>) {
   for await (const item of iterator) values.push(item)
   return values
 }
-const response = () =>
+const response = (text = 'hello') =>
   new Response(
     'data: ' +
       JSON.stringify({
         type: 'response.completed',
         response: {
           usage: { input_tokens: 3, output_tokens: 2 },
-          output: [{ type: 'message', content: [{ type: 'output_text', text: 'hello' }] }],
+          output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
         },
       }) +
       '\n\n',
@@ -352,6 +352,37 @@ test('one loopback login verifies identity, persists only a confirmed grant and 
   db.close()
 })
 
+test('a plan-only Being never spends the subscription on the background Critic', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'friday-plan-'))
+  const file = join(home, '.friday', 'being', 'plans.sqlite')
+  try {
+    const direct = openLocalPlans(home, () => ms)
+    const db = new DatabaseSync(file)
+    seed(db, 'account', { ...credential, expires: Date.now() + 3600000 })
+    db.close()
+    direct.select('Alice', 'chatgpt', 'account', 'fixture')
+    const library = openLibrary(home, {}, home, undefined, undefined, null)
+    expect(library.describe('Alice')).toEqual({ model: 'fixture', ready: true, channels: false })
+    expect(library.describe('Bob')).toEqual({ model: null, ready: false, channels: false })
+    const http = vi.fn<typeof fetch>(async () => response('x'.repeat(90)))
+    const alice = library.open(
+      { name: 'Alice', gender: '', persona: '' },
+      undefined,
+      undefined,
+      http,
+    )
+    expect(await alice.send('my-chat', 'y'.repeat(90), () => {}, signal)).toMatchObject({
+      type: 'done',
+    })
+    await alice.drain()
+    expect(http).toHaveBeenCalledTimes(1)
+    library.close()
+    direct.close()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('two hosts share the private store and a personal send can act without an API key', async () => {
   const home = mkdtempSync(join(tmpdir(), 'friday-plan-'))
   const file = join(home, '.friday', 'being', 'plans.sqlite')
@@ -371,6 +402,8 @@ test('two hosts share the private store and a personal send can act without an A
       http,
     )
     const bob = library.open({ name: 'Bob', gender: '', persona: '' }, undefined, undefined, http)
+    expect(library.describe('Alice')).toEqual({ model: 'fixture', ready: true, channels: false })
+    expect(library.describe('Bob')).toEqual({ model: null, ready: false, channels: false })
     expect(await alice.send('my-chat', 'Hi', () => {}, signal)).toMatchObject({
       type: 'done',
       output: 'hello',

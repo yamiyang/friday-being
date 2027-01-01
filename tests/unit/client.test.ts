@@ -13,7 +13,12 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openBeing } from '../../packages/being/src/index.js'
-import { explainError, openLibrary, validateProvider } from '../../packages/being/src/client.js'
+import {
+  explainError,
+  openLibrary,
+  saveModelProfile,
+  validateProvider,
+} from '../../packages/being/src/client.js'
 import { openPersonal, personalBodies } from '../../packages/being/src/personal.js'
 const identity = { name: 'River', gender: '', persona: 'reader' }
 const model = { baseURL: 'https://test.invalid/v1', model: 'test', apiKey: 'fixture' }
@@ -864,4 +869,57 @@ test('personal Chat defaults to unlimited steps and completes past three hundred
   expect((result as { steps: number }).steps).toBeGreaterThan(300)
   expect(calls).toBe(306)
   await p.drain()
+})
+
+test('a Being without an explicit destination resolves its own default and reports readiness', async () => {
+  const home = directory()
+  const library = openLibrary(home, {}, home, undefined, undefined, null)
+  clean.push(library.close)
+  const transport = vi.fn<typeof fetch>(async () => answer())
+  expect(library.describe('River')).toEqual({ model: null, ready: false, channels: false })
+  const p = library.open(identity, undefined, undefined, transport)
+  await expect(p.send('one', 'hi', vi.fn(), signal)).rejects.toThrow('MISSING_PROVIDER')
+  await expect(p.connect({} as never)).rejects.toThrow('MISSING_PROVIDER')
+  saveModelProfile(home, {
+    baseURL: 'https://saved.invalid/v1',
+    model: 'saved',
+    apiKey: 'saved-key',
+  })
+  expect(library.describe('River')).toEqual({ model: 'saved', ready: true, channels: true })
+  expect(await p.send('one', 'hi', vi.fn(), signal)).toEqual({
+    type: 'done',
+    steps: 1,
+    used: 1,
+    output: 'yes',
+  })
+  expect(String(transport.mock.calls[0]![0])).toBe('https://saved.invalid/v1/chat/completions')
+  // A later profile change applies on the next message without reopening the Being.
+  saveModelProfile(home, {
+    baseURL: 'https://next.invalid/v1',
+    model: 'next',
+    apiKey: 'next-key',
+  })
+  expect(library.describe('River')).toEqual({ model: 'next', ready: true, channels: true })
+  expect((await p.send('one', 'again', vi.fn(), signal)).type).toBe('done')
+  expect(String(transport.mock.calls[1]![0])).toBe('https://next.invalid/v1/chat/completions')
+  await p.drain()
+})
+test('the Critic uses the configured default destination', async () => {
+  const home = directory()
+  const env = {
+    FRIDAY_BASE_URL: 'https://default.invalid/v1',
+    FRIDAY_MODEL: 'default',
+    FRIDAY_API_KEY: 'default-key',
+    FRIDAY_BEING_CRITIC_MODEL: 'judge',
+  }
+  const library = openLibrary(home, env, home, undefined, undefined, null)
+  clean.push(library.close)
+  const transport = vi.fn<typeof fetch>(async () => answer('x'.repeat(90)))
+  const p = library.open(identity, undefined, undefined, transport)
+  expect((await p.send('one', 'y'.repeat(90), vi.fn(), signal)).type).toBe('done')
+  await p.drain()
+  const bodies = transport.mock.calls.map(([, options]) => String(options!.body))
+  expect(bodies).toHaveLength(2)
+  expect(JSON.parse(bodies[1]!).model).toBe('judge')
+  expect(String(transport.mock.calls[1]![0])).toBe('https://default.invalid/v1/chat/completions')
 })
