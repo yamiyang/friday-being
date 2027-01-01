@@ -934,3 +934,54 @@ test('a startup plugin supplies a tool to a native turn with trusted context', a
   }
   expect(close).toHaveBeenCalledOnce()
 })
+
+test('a plan-only submission from the local runtime uses the Being account without a gateway key', async () => {
+  const { open, dir, task, input, transport } = setup()
+  const plans = client.openLocalPlans(dir, Date.now)
+  const db = new DatabaseSync(join(dir, '.friday', 'being', 'plans.sqlite'))
+  db.prepare(
+    'INSERT INTO plan_accounts_v1(provider,id,subject,label,credential) VALUES(?,?,?,?,?)',
+  ).run(
+    'chatgpt',
+    'local',
+    'test',
+    'Test account',
+    JSON.stringify({
+      access: 'synthetic',
+      client: 'test-registration',
+      refresh: 'fixture',
+      expires: Date.now() + 3600000,
+      scope: 'chatgpt.tokens.use.direct',
+      label: 'Test account',
+      subject: 'test',
+    }),
+  )
+  db.close()
+  plans.select('Rio', 'chatgpt', 'local', 'signed-in-model')
+  plans.close()
+  const rt = open()
+  try {
+    transport.mockResolvedValueOnce(
+      new Response(
+        'data: ' +
+          JSON.stringify({
+            type: 'response.completed',
+            response: {
+              usage: { input_tokens: 4, output_tokens: 2 },
+              output: [{ type: 'message', content: [{ type: 'output_text', text: 'plan reply' }] }],
+            },
+          }) +
+          '\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      ),
+    )
+    await rt.submit({ ...input, model: undefined })
+    expect(rt.read(task, 0)?.reply).toMatchObject({ type: 'done', output: 'plan reply' })
+    expect(transport.mock.calls[0]).toMatchObject([
+      'https://api.openai.com/v1/responses',
+      { headers: { Authorization: 'Bearer synthetic' } },
+    ])
+  } finally {
+    await rt.close()
+  }
+})

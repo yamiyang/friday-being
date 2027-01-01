@@ -988,3 +988,104 @@ test('mailbox commands target a single name and never require a model', async ()
     await server.close()
   }
 })
+
+test('the CLI uses the shared plan account without an API key and can reconfigure it', async () => {
+  const f = session(undefined, Date.now)
+  const status = await f.run(['plan', 'list'], {})
+  expect(status).toEqual({ output: '[]\n', code: 0 })
+  const path = join(f.home, '.friday', 'being', 'plans.sqlite')
+  const db = new DatabaseSync(path)
+  db.prepare(
+    'INSERT INTO plan_accounts_v1(provider,id,subject,label,credential) VALUES(?,?,?,?,?)',
+  ).run(
+    'chatgpt',
+    'fixture',
+    'identity',
+    'Mock',
+    JSON.stringify({
+      access: 'fixture-plan',
+      refresh: 'fixture-refresh',
+      expires: Date.now() + 3600000,
+      client: 'issued',
+      label: 'Mock',
+      scope: 'chatgpt.tokens.use.direct',
+      subject: 'identity',
+    }),
+  )
+  db.close()
+  f.transport.mockResolvedValueOnce(Response.json({ data: [{ id: 'chosen' }] }))
+  expect((await f.run(['plan', 'models', 'chatgpt', 'fixture'], {})).output).toBe('["chosen"]\n')
+  expect((await f.run(['plan', 'use', 'chatgpt', 'fixture', 'chosen'], {})).output).toContain(
+    'selected for Friday',
+  )
+  f.transport.mockResolvedValueOnce(
+    new Response(
+      'data: ' +
+        JSON.stringify({
+          type: 'response.completed',
+          response: {
+            usage: { input_tokens: 1, output_tokens: 1 },
+            output: [
+              { type: 'message', content: [{ type: 'output_text', text: 'signed-in reply' }] },
+            ],
+          },
+        }) +
+        '\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    ),
+  )
+  expect(await f.run(['run', 'hi'], {})).toEqual({ code: 0, output: 'signed-in reply\n' })
+  f.transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+  expect((await f.run(['run', 'another'], {})).output).toContain('Request failed (plan)')
+  expect((await f.run(['plan', 'clear'], {})).output).toContain('selection cleared')
+  expect((await f.run(['plan', 'disconnect', 'chatgpt', 'fixture'], {})).output).toContain(
+    'disconnected',
+  )
+  for (const arguments_ of [
+    ['login'],
+    ['login', 'chatgpt', 'acc', 'extra'],
+    ['list', 'extra'],
+    ['models'],
+    ['models', 'chatgpt'],
+    ['models', 'chatgpt', 'x', 'extra'],
+    ['use'],
+    ['use', 'chatgpt'],
+    ['use', 'chatgpt', 'acc'],
+    ['clear', 'extra'],
+    ['disconnect'],
+    ['disconnect', 'chatgpt'],
+    ['disconnect', 'chatgpt', 'x', 'extra'],
+    ['unknown'],
+  ])
+    expect((await f.run(['plan', ...arguments_], {})).code).toBe(2)
+})
+
+test('the CLI leaves interactive login to the official browser flow and reports its result', async () => {
+  const { run } = session()
+  const mock = await import('../../packages/being/src/plan.js')
+  const real = mock.openLocalPlans
+  const plans = vi.spyOn(mock, 'openLocalPlans').mockImplementation((...args) => ({
+    ...real(...args),
+    signIn: vi.fn().mockResolvedValueOnce({
+      url: 'https://auth.openai.com/',
+      completed: Promise.resolve('account'),
+    }),
+  }))
+  try {
+    const connected = await run(['plan', 'login', 'chatgpt'])
+    expect(connected).toEqual({
+      code: 0,
+      output: expect.stringContaining('Connected account account'),
+    })
+    plans.mockImplementation((...args) => ({
+      ...real(...args),
+      signIn: async () => ({ url: 'https://auth.openai.com/', completed: Promise.resolve(null) }),
+    }))
+    expect(await run(['plan', 'login', 'chatgpt', 'account'])).toEqual({
+      code: 2,
+      output: expect.stringContaining('Unable to connect'),
+    })
+  } finally {
+    plans.mockRestore()
+  }
+})

@@ -141,3 +141,18 @@ Each new CLI individual starts with an unlimited interactive output allowance an
 If a request ends without reliable usage, the CLI keeps its full reservation under `held` and lets you send a new message without blocking. It never retries automatically. Once the gateway confirms the total output usage for that turn, use `reconcile` to settle it. If a crash or an older CLI left a `pending` event, confirm the original process has stopped before using `hold`.
 
 Run `pnpm controls`, `pnpm test` and `pnpm mutate` to verify a checkout. Automated tests are offline and use synthetic models. See [verification](verification.md).
+
+## Connect a subscription plan
+
+```bash
+friday-being plan login chatgpt
+friday-being plan list
+friday-being plan models chatgpt ACCOUNT_ID
+friday-being plan use chatgpt ACCOUNT_ID MODEL_ID
+```
+
+Open the printed authorization URL on the same machine and grant the plan usage. `plan use` applies to the selected Being, which defaults to Friday. Set `FRIDAY_BEING_NAME` to configure another Being. The personal edition of Friday Chat uses the same local registrations and assignments. Use `plan login PROVIDER ACCOUNT_ID` to reconnect a saved registration, `plan clear` to restore the normal model for the current Being, or `plan disconnect PROVIDER ACCOUNT_ID` to remove the local account and all its assignments. Manage the underlying grant in [ChatGPT Settings](https://chatgpt.com/#settings).
+
+Account providers are plugins. Each implements `PlanProvider` from `packages/being/src/plan.ts` and is listed by `builtinPlans`: the built-in `chatgpt` plugin handles OpenAI's Sign in with ChatGPT flow. Storage, per-Being selection, request budgets, the CLI and Chat settings only read the plugin's metadata and methods, so another provider is a new module plus one registry entry. Embedded hosts can pass their own providers to `openLocalPlans` or `openLibrary`.
+
+Only direct conversations started by the owner can use the selected plan. Contact traffic and background work use the previously configured model where available. Each provider plugin sets its own request budget: ChatGPT allows six requests per turn and 60 per registered account per UTC day across its Beings. The subscription's own usage limits still apply. Credentials are stored in the local private Being directory (`plans.sqlite`) separately from conversation and memory data.
