@@ -39,6 +39,7 @@ test('sessions store summaries and normalized messages, with unread reset on rea
       lastMessage: '',
       unread: 0,
       status: 'idle',
+      updatedAt: expect.any(Number),
     },
   ])
   const owner = store.record('s1', {

@@ -42,6 +42,7 @@ test('the acting model sees the identity and index, requests evidence through Fr
     'introspect',
     'session.list',
     'session.read',
+    'session.members',
   ])
   expect(last!.history[0]?.result).toContain(note.detail)
   expect(a.balance().interactive).toBe(992)

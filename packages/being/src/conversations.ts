@@ -32,6 +32,7 @@ export interface SessionSummary {
   lastMessage: string
   unread: number
   status: SessionStatus
+  updatedAt: number
   nextCheckAt?: number
   interest?: number
   relevance?: number
@@ -133,6 +134,34 @@ function toMessage(row: Record<string, unknown>): SessionMessage {
     text: String(row.text),
     ...(row.parts === null ? {} : { parts: JSON.parse(String(row.parts)) as unknown[] }),
     at: Number(row.at),
+  }
+}
+
+function toSummary(row: Record<string, unknown>): SessionSummary {
+  const goal = row.goal === null ? undefined : String(row.goal)
+  const nextCheckAt = row.next_check_at === null ? undefined : Number(row.next_check_at)
+  const interest = row.interest === null ? undefined : Number(row.interest)
+  const relevance = row.relevance === null ? undefined : Number(row.relevance)
+  const schedule: SessionSchedule = {
+    ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
+    ...(interest === undefined ? {} : { interest }),
+    ...(relevance === undefined ? {} : { relevance }),
+  }
+  return {
+    id: String(row.id),
+    kind: row.kind as SessionKind,
+    title: String(row.title),
+    ...(goal === undefined ? {} : { goal }),
+    participants: JSON.parse(String(row.participants)) as Actor[],
+    members: JSON.parse(String(row.members)) as SessionMember[],
+    lastMessage: String(row.last_message),
+    unread: Number(row.unread),
+    status: row.status as SessionStatus,
+    updatedAt: Number(row.updated_at),
+    ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
+    ...(interest === undefined ? {} : { interest }),
+    ...(relevance === undefined ? {} : { relevance }),
+    ...(Object.keys(schedule).length === 0 ? {} : { schedule }),
   }
 }
 
@@ -240,39 +269,48 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     ).run(space, session)
     return rows.map(toMessage)
   }
+  const columns = `id,kind,title,goal,participants,members,last_message,unread,status,
+    updated_at,next_check_at,interest,relevance`
   function list(): SessionSummary[] {
+    return (
+      db
+        .prepare(`SELECT ${columns} FROM sessions_v1 WHERE space=? ORDER BY updated_at DESC,id DESC`)
+        .all(space) as Record<string, unknown>[]
+    ).map(toSummary)
+  }
+  function get(session: string): SessionSummary | undefined {
+    const row = db
+      .prepare(`SELECT ${columns} FROM sessions_v1 WHERE space=? AND id=?`)
+      .get(space, text(session)) as Record<string, unknown> | undefined
+    return row && toSummary(row)
+  }
+  function pageList(at: number, id: string, limit: number): SessionSummary[] {
+    return (
+      db
+        .prepare(
+          `SELECT ${columns} FROM sessions_v1
+           WHERE space=? AND (updated_at < ? OR (updated_at = ? AND id < ?))
+           ORDER BY updated_at DESC,id DESC LIMIT ?`,
+        )
+        .all(space, at, at, id, limit) as Record<string, unknown>[]
+    ).map(toSummary)
+  }
+  function page(session: string, before: number | undefined, limit: number, excerpt: number) {
     const rows = db
       .prepare(
-        `SELECT id,kind,title,goal,participants,members,last_message,unread,status,
-           next_check_at,interest,relevance FROM sessions_v1 WHERE space=? ORDER BY updated_at DESC,id`,
+        `SELECT seq,id,sender_id,sender_name,sender_kind,role,substr(text,1,?) AS text,
+           length(text)>? AS truncated,parts,at FROM session_messages_v1
+         WHERE space=? AND session=? AND seq<? ORDER BY seq DESC LIMIT ?`,
       )
-      .all(space) as Record<string, unknown>[]
-    return rows.map((row) => {
-      const goal = row.goal === null ? undefined : String(row.goal)
-      const nextCheckAt = row.next_check_at === null ? undefined : Number(row.next_check_at)
-      const interest = row.interest === null ? undefined : Number(row.interest)
-      const relevance = row.relevance === null ? undefined : Number(row.relevance)
-      const schedule: SessionSchedule = {
-        ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
-        ...(interest === undefined ? {} : { interest }),
-        ...(relevance === undefined ? {} : { relevance }),
-      }
-      return {
-        id: String(row.id),
-        kind: row.kind as SessionKind,
-        title: String(row.title),
-        ...(goal === undefined ? {} : { goal }),
-        participants: JSON.parse(String(row.participants)) as Actor[],
-        members: JSON.parse(String(row.members)) as SessionMember[],
-        lastMessage: String(row.last_message),
-        unread: Number(row.unread),
-        status: row.status as SessionStatus,
-        ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
-        ...(interest === undefined ? {} : { interest }),
-        ...(relevance === undefined ? {} : { relevance }),
-        ...(Object.keys(schedule).length === 0 ? {} : { schedule }),
-      }
-    })
+      .all(excerpt, excerpt, space, text(session), before ?? Number.MAX_SAFE_INTEGER, limit + 1)
+    const page = rows.slice(0, limit).reverse()
+    return {
+      messages: page.map((row) => ({
+        ...toMessage(row),
+        ...(Number(row.truncated) === 1 ? { truncated: true as const } : {}),
+      })),
+      nextBefore: rows.length > limit ? String(page[0]!.seq) : null,
+    }
   }
   function read(session: string) {
     const id = text(session)
@@ -320,5 +358,18 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     )
     return session
   }
-  return { ensure, record, interject, pending, list, read, setStatus, stop, a2a }
+  return {
+    ensure,
+    record,
+    interject,
+    pending,
+    list,
+    get,
+    pageList,
+    page,
+    read,
+    setStatus,
+    stop,
+    a2a,
+  }
 }
