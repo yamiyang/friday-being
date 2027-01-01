@@ -15,6 +15,7 @@ import {
   type Plugin,
   type State,
   type ToolProvider,
+  type ImageAttachment,
 } from '@kinyo/harness'
 import {
   atomic,
@@ -36,6 +37,7 @@ export type { Psyche, Rating, Strategy, Controls } from './psyche.js'
 import { memory, type View } from './memory.js'
 import { transcripts } from './transcript.js'
 import { sessionHistory, sessionTools } from './sessions.js'
+import { images } from './images.js'
 export type { Identity, Observation, Note, OwnerScope, Allowance, View }
 
 export interface Options {
@@ -76,6 +78,8 @@ export interface Turn extends View {
   contact?: Contact
   user: string
   event: string
+  /** Images attached to this user message. */
+  attachments?: ImageAttachment[]
 }
 
 export type Outcome =
@@ -271,7 +275,7 @@ export function openBeing(
       })
   }
   async function act(
-    { session, audience, user, event, contact, domain = 'general' }: Turn,
+    { session, audience, user, event, contact, domain = 'general', attachments }: Turn,
     provider: ModelProvider,
     activity: Activity,
     signal?: AbortSignal,
@@ -286,6 +290,7 @@ export function openBeing(
     if (grant && (audience === 'team' || !grant.active())) throw Error('BODY_SCOPE')
     text(user, 4096)
     text(session)
+    const pictures = images(attachments)
     const view = { session, audience }
     const profile = store.profile()
     if (audience === 'team' && !profile.team) throw Error('TEAM_DENIED')
@@ -419,6 +424,7 @@ export function openBeing(
     const budget = unlimited ? (available ?? total) : total
     const amount = unlimited ? Math.max(1, available ?? total) : total
     const run = createFriday({
+      images: pictures,
       reasoningEffort: internal && (() => internal.reasoningEffort),
       onModelStart() {
         if (stale()) throw Error('STALE_VIEW')

@@ -78,7 +78,7 @@ export function transcripts(db: DatabaseSync, space: string) {
       get shared() {
         return value
       },
-      append({ turn, role, tool, content }) {
+      append({ turn, role, tool, content, images }) {
         const id = next('message_v1', window)
         db.prepare('INSERT INTO message_v1 VALUES(?,?,?,?,?,?)').run(
           window,
@@ -88,15 +88,28 @@ export function transcripts(db: DatabaseSync, space: string) {
           tool ?? null,
           content,
         )
+        if (images?.length)
+          db.prepare('INSERT INTO message_images_v1 VALUES(?,?,?)').run(
+            window,
+            id,
+            JSON.stringify(images),
+          )
         return id
       },
       messages: (from, to) =>
         db
           .prepare(
-            'SELECT id,turn,role,tool,content FROM message_v1 WHERE window=? AND id>=? AND id<=? ORDER BY id',
+            `SELECT m.id,m.turn,m.role,m.tool,m.content,i.images
+             FROM message_v1 m LEFT JOIN message_images_v1 i
+             ON i.window=m.window AND i.message=m.id
+             WHERE m.window=? AND m.id>=? AND m.id<=? ORDER BY m.id`,
           )
           .all(window, from, Math.min(to, Number.MAX_SAFE_INTEGER))
-          .map((row) => ({ ...row, tool: row.tool ?? undefined }) as ContextMessage),
+          .map(({ images, ...row }) => ({
+            ...row,
+            tool: row.tool ?? undefined,
+            ...(images ? { images: JSON.parse(String(images)) } : {}),
+          }) as ContextMessage),
       blocks: () =>
         db
           .prepare('SELECT * FROM block_v1 WHERE window=? AND retired=0 ORDER BY first')

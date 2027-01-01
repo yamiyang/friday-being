@@ -1,4 +1,9 @@
-import { createFridaySession, type AgentOptions, type CompatibleOptions } from '@kinyo/harness'
+import {
+  createFridaySession,
+  type AgentOptions,
+  type CompatibleOptions,
+  type ImageAttachment,
+} from '@kinyo/harness'
 import { selfObservation, project, type Psyche, type Strategy } from './psyche.js'
 
 export type HostedObservation = {
@@ -85,13 +90,14 @@ export function createBeingSession(options: AgentOptions, host: BeingJournal = t
       user: string,
       review?: Parameters<typeof core.send>[1],
       facts: readonly string[] = [],
+      images?: readonly ImageAttachment[],
     ) {
       if (busy) throw Error('BUSY')
       busy = true
       try {
         state = snapshot(host)
         selected = select(facts, user)
-        const result = await core.send(user, review)
+        const result = await core.send(user, review, images)
         const outcome =
           result.status === 'completed'
             ? 'delivered'

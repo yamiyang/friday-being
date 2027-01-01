@@ -16,6 +16,7 @@ import {
   type ToolProvider,
   type VerifyOwner,
   type CompatibleOptions,
+  type ImageAttachment,
 } from '@kinyo/harness'
 
 import { openSocial, type Social, type SocialOptions } from './social.js'
@@ -67,6 +68,7 @@ export interface Provider {
   stream?: boolean
   tokenParameter?: 'max_tokens' | 'max_completion_tokens'
   timeoutMs?: number
+  vision?: boolean
   transport?: CompatibleOptions['transport']
 }
 type Call = {
@@ -365,6 +367,7 @@ function connectBeing(
     event: string = randomUUID(),
     channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined = social,
     plugins: readonly ToolProvider[] = [],
+    attachments?: readonly ImageAttachment[],
   ): Promise<Reply> {
     const driver = plan?.() ?? actor
     if (!driver) throw Error('MISSING_PROVIDER')
@@ -372,7 +375,9 @@ function connectBeing(
       return { type: 'error', code: 'BUSY', text: explainError('BUSY', user)!, retry: true }
     own = true
     try {
-      return await alone(() => run(session, user, emit, signal, event, channel, plugins, driver))
+      return await alone(() =>
+        run(session, user, emit, signal, event, channel, plugins, driver, attachments),
+      )
     } finally {
       own = false
     }
@@ -386,6 +391,7 @@ function connectBeing(
     channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined,
     plugins: readonly ToolProvider[],
     provider: ModelProvider,
+    attachments?: readonly ImageAttachment[],
   ): Promise<Reply> {
     const toolProviders = channel ? [channel.tools, ...plugins] : plugins
     const readTools = new Set(
@@ -500,7 +506,14 @@ function connectBeing(
       return fail('BODY_UNAVAILABLE')
     }
     const result = await person.send(
-      { user, session, domain, event, audience: 'owner' },
+      {
+        user,
+        session,
+        domain,
+        event,
+        audience: 'owner',
+        ...(attachments?.length ? { attachments: [...attachments] } : {}),
+      },
       counted,
       signal,
       access,

@@ -2,12 +2,18 @@ import { enrollment, type Vault } from './vault.js'
 import { pluginRegistry, type BeingPlugin } from './plugins.js'
 import { online, type ChannelAdapter } from './online.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { ToolFailure, type ToolContext, type HostTool } from '@kinyo/harness'
+import {
+  ToolFailure,
+  type ToolContext,
+  type HostTool,
+  type ImageAttachment,
+} from '@kinyo/harness'
 import type { Social } from './social.js'
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, text } from './store.js'
+import { images } from './images.js'
 import type { Identity, Provider, Event, Reply, openLibrary } from './client.js'
 
 export interface TurnKey {
@@ -19,6 +25,8 @@ export interface Submission extends TurnKey {
   identity: Identity
   model?: Omit<Provider, 'transport'>
   message: string
+  /** Images attached to this user message. */
+  attachments?: ImageAttachment[]
   device?: string
   cwd: string
   localExec?: boolean
@@ -208,6 +216,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         model?.stream,
         model?.tokenParameter,
         model?.timeoutMs,
+        model?.vision,
         identity.gender,
         identity.persona,
       )
@@ -259,8 +268,10 @@ export function runtimeFactory(library: typeof openLibrary) {
       const key = scope(input)
       if (identity.name !== name) throw Error('INVALID_IDENTITY')
       saved.identity(name)
+      const attachments = images(input.attachments)
       const fingerprint = digest(
         ...(input.device ? [input.device] : []),
+        ...(attachments ? [digest(attachments)] : []),
         text(message, 1048576),
         text(cwd, 4096),
         mode,
@@ -326,6 +337,7 @@ export function runtimeFactory(library: typeof openLibrary) {
               id,
               input.channel ? proxy(live, input.channel) : channels.channel(name, input.device),
               plugins.tools({ name, device: input.device ?? channels.owner(name) }),
+              attachments,
             )
           } catch {
             reply = failed('RUN_FAILED')

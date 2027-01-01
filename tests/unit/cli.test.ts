@@ -1089,3 +1089,54 @@ test('the CLI leaves interactive login to the official browser flow and reports 
     plans.mockRestore()
   }
 })
+
+test('run --image attaches a PNG and rejects unreadable or unsupported files', async () => {
+  const { home, run, transport } = session()
+  const file = join(home, 'pic.png')
+  writeFileSync(file, Buffer.from('hello'))
+  const ok = await run(['run', '--image', file, 'look'])
+  expect(ok.code).toBe(0)
+  expect(JSON.parse(String(transport.mock.calls[0]![1]!.body)).messages.at(-1)).toEqual({
+    role: 'user',
+    content: [
+      { type: 'text', text: 'look' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } },
+    ],
+  })
+  const missingValue = await run(['run', '--image'])
+  expect(missingValue.code).toBe(2)
+  for (const args of [
+    ['run', '--image', join(home, 'bad.gif'), 'look'],
+    ['run', '--image', join(home, 'missing.png'), 'look'],
+    ['run', '--image', file + '.empty.png', 'look'],
+  ]) {
+    if (args[2] === file + '.empty.png') writeFileSync(args[2], '')
+    const bad = await run(args)
+    expect(bad.code).toBe(2)
+    expect(bad.output).toContain('Attach readable')
+  }
+  expect(transport).toHaveBeenCalledTimes(1)
+})
+test('run --image forwards attachments through the shared runtime', async () => {
+  const { home, run, transport } = session()
+  const file = join(home, 'pic.png')
+  writeFileSync(file, Buffer.from('hello'))
+  const rt = await listenRuntime(home, {}, transport)
+  try {
+    const result = await run(
+      ['run', '--no-body', '--image', file, 'look'],
+      env,
+      '',
+      async () => runtimeClient(home),
+    )
+    expect(result.code).toBe(0)
+    expect(JSON.parse(String(transport.mock.calls[0]![1]!.body)).messages.at(-1)).toMatchObject({
+      content: [
+        { type: 'text', text: 'look' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } },
+      ],
+    })
+  } finally {
+    await rt.close()
+  }
+})
