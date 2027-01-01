@@ -10,7 +10,7 @@ import {
   type ChatInput,
   type ModelProvider,
   type Reply,
-} from 'fridai-sdk'
+} from '@kinyo/harness'
 import { createBodyAuthority, openBeing } from '../../packages/being/src/index.js'
 import { script } from '../script.js'
 

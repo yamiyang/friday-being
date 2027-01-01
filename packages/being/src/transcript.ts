@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { atomic, closeWindows } from './store.js'
 import type { View } from './memory.js'
-import type { ContextArchive, ContextBlock, ContextMessage } from 'fridai-sdk'
+import type { ContextArchive, ContextBlock, ContextMessage } from '@kinyo/harness'
 
 type Audience = View['audience']
 

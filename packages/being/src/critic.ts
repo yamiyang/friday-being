@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { ChatInput, ModelProvider } from 'fridai-sdk'
+import type { ChatInput, ModelProvider } from '@kinyo/harness'
 import { atomic } from './store.js'
 import type { Strategy } from './psyche.js'
 

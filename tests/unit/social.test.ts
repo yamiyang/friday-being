@@ -6,8 +6,8 @@ import {
   parseConsent,
   type Body,
   type ChatInput,
-} from 'fridai-sdk'
-import { createClient, type Task } from 'fridai-sdk/a2a'
+} from '@kinyo/harness'
+import { createClient, type Task } from '@kinyo/harness/a2a'
 import { openBeing, type Outcome, type Turn } from '../../packages/being/src/index.js'
 import {
   openSocial,

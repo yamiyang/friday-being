@@ -11,7 +11,7 @@ The installed Friday Chat client can [register a background channel](runtime.md#
 ## Connect
 
 ```js
-import { openLibrary, webChannel } from 'friday-being/client'
+import { openLibrary, webChannel } from '@kinyo/being/client'
 
 const being = openLibrary(home, env).open(identity, provider)
 const connection = await being.connect({

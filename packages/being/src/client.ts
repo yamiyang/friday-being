@@ -14,12 +14,12 @@ import {
   type ModelProvider,
   type VerifyOwner,
   type CompatibleOptions,
-} from 'fridai-sdk'
+} from '@kinyo/harness'
 
 import { openSocial, type Social, type SocialOptions } from './social.js'
 export type { Authorization, Channel, ChannelPort, Person } from './social.js'
 export { webChannel, type WebChannel, type WebOptions, type WebPeer } from './web.js'
-export { parseConsent, type Consent } from 'fridai-sdk'
+export { parseConsent, type Consent } from '@kinyo/harness'
 
 export interface ConnectOptions
   extends Pick<

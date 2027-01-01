@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { test, expect, vi } from 'vitest'
-import type { ModelProvider, ModelEvent } from 'fridai-sdk'
+import type { ModelProvider, ModelEvent } from '@kinyo/harness'
 import { openBeing } from '../../packages/being/src/index.js'
 import { script } from '../script.js'
 

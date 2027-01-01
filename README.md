@@ -21,6 +21,16 @@ Ask _“How are you feeling?”_ The model can call `introspect` for a brief des
 
 ## Quick start
 
+After the first [npm prerelease](docs/releasing.md), install **one** of these packages. Until then, use the build instructions below.
+
+```sh
+npm install -g friday-being@next
+# or
+npm install -g @kinyo/being@next
+```
+
+Both install `friday-being`. The `friday-being` package forwards to the same version of `@kinyo/being`. Both names expose the same runtime and `/client` API. Remove the previous global package before switching names to avoid a command conflict.
+
 Use Node.js 22.23.2 and pnpm 11.20.0. Being reads your Friday provider profile. For a new setup, set `FRIDAY_BASE_URL`, `FRIDAY_MODEL`, and `FRIDAY_API_KEY` for an OpenAI-compatible model with tool support.
 
 ```sh
@@ -40,7 +50,7 @@ Type `/psyche` to inspect the next turn, `/critic` to see review costs, or `/exi
 
 [Friday Harness](https://github.com/yamiyang/friday) executes each task. **Friday Being** carries experience between tasks. [Friday Chat](https://github.com/yamiyang/friday-chat) lets you talk to several agents and inspect their memories in a browser.
 
-The personal edition of Chat imports `friday-being/client`. It shares the CLI’s local identities, memories, budgets and [workspace policy](docs/cli.md#shared-localbody). An online Being can exchange [encrypted messages](docs/contacts.md) even after Chat exits. Each session gets its own authorization. Chat stores transcripts separately and forwards decisions to Being.
+The personal edition of Chat imports `@kinyo/being/client`. It shares the CLI’s local identities, memories, budgets and [workspace policy](docs/cli.md#shared-localbody). An online Being can exchange [encrypted messages](docs/contacts.md) even after Chat exits. Each session gets its own authorization. Chat stores transcripts separately and forwards decisions to Being.
 
 ## Contributing
 

@@ -58,4 +58,4 @@ Start `friday-being serve` in a new session to restore enrolled mailboxes withou
 
 Run `friday-being unenroll` to remove the recovery snapshot without interrupting the current connection. Disconnect in Chat to stop delivery. Changing the paired device, model, contacts, rights, relay or workspace invalidates the saved binding on sync. Enroll again after reviewing those changes. Keep backups private and avoid restoring superseded credentials.
 
-The plugin loads from the companion distribution beside the bundled worker or a sibling global installation of `fridai-chat`. Install both CLIs under the same Node prefix. Restart an older runtime before using a new plugin. The embedded client remains available for hosts with their own channel lifecycle.
+The plugin loads from the companion distribution beside the bundled worker or a sibling global installation of `@kinyo/chat` or `friday-chat`. Install both CLIs under the same Node prefix. Restart an older runtime before using a new plugin. The embedded client remains available for hosts with their own channel lifecycle.

@@ -4,7 +4,7 @@ import {
   type BodyTransfers,
   type ConsentOptions,
   type ModelProvider,
-} from 'fridai-sdk'
+} from '@kinyo/harness'
 import { DEFAULT_STEPS, openBeing, type BodyAccess, type Identity } from './index.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
 

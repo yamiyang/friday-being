@@ -17,7 +17,7 @@ const run = (cmd, args, input) =>
 try {
   const archive = resolve(process.argv[2])
   const manifest = JSON.parse(run('tar', ['-xOf', archive, 'package/package.json']))
-  assert.equal(manifest.name, 'friday-being')
+  assert.equal(manifest.name, '@kinyo/being')
   run('npm', [
     'install',
     '--offline',
@@ -31,7 +31,7 @@ try {
   ])
   assert.match(run(cli, ['--help']), /chat/)
   // The terminal can be first to start a service shared with the installed desktop client.
-  const plugin = join(cwd, 'lib/node_modules/fridai-chat/dist')
+  const plugin = join(cwd, 'lib/node_modules/@kinyo/chat/dist')
   mkdirSync(plugin, { recursive: true })
   writeFileSync(
     join(plugin, 'channel.mjs'),
@@ -128,7 +128,7 @@ try {
   assert.equal(JSON.parse(run(cli, ['life'])).phase, 'awake')
   assert.equal(run(cli, ['run', 'recall']).trim(), 'found')
   assert.equal(JSON.parse(run(cli, ['turns'])).length, 2)
-  const { runtimeClient } = await import(join(cwd, 'lib/node_modules/friday-being/dist/client.js'))
+  const { runtimeClient } = await import(join(cwd, 'lib/node_modules/@kinyo/being/dist/client.js'))
   assert.equal(await runtimeClient(cwd).call({ op: 'relay', path: cwd }), 'fixture')
   assert.equal(JSON.parse(run(cli, ['status'])).interactive, null)
   assert.match(run(cli, ['memory']), /favorite-color/)

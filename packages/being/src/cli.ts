@@ -8,7 +8,7 @@ import {
   openAICompatible,
   type CompatibleOptions,
   type ModelProvider,
-} from 'fridai-sdk'
+} from '@kinyo/harness'
 import type { runtimeClient } from './client.js'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 

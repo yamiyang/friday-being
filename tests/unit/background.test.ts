@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import type { ChatInput, ModelEvent, ModelProvider } from 'fridai-sdk'
+import type { ChatInput, ModelEvent, ModelProvider } from '@kinyo/harness'
 import { openBeing } from '../../packages/being/src/index.js'
 
 const scope = { tenant: 'org', owner: 'self', id: 'alice' }

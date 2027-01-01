@@ -1,5 +1,9 @@
 name: Friday Being
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -21,12 +25,21 @@ jobs:
             pnpm controls
             pnpm test
             pnpm mutate
-            pnpm pack:cli
+            pnpm pack:npm
           '
       - name: Upload the verified installable CLI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: friday-being
-          path: dist/friday-being-*.tgz
+          path: dist/kinyo-being-*.tgz
           if-no-files-found: error
           compression-level: 0
+      - run: pnpm test:release
+      - name: Upload the verified npm pair
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-pair
+          path: dist/npm/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

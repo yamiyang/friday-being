@@ -4,7 +4,7 @@ import {
   httpTransport,
   type AgentCard,
   type Send,
-} from 'fridai-sdk/a2a'
+} from '@kinyo/harness/a2a'
 import type { Channel, ChannelPort } from './social.js'
 
 export interface WebPeer {

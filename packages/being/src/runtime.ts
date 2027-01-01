@@ -1,7 +1,7 @@
 import { enrollment, type Vault } from './vault.js'
 import { online, type ChannelAdapter } from './online.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { ToolFailure, type ToolContext, type HostTool } from 'fridai-sdk'
+import { ToolFailure, type ToolContext, type HostTool } from '@kinyo/harness'
 import type { Social } from './social.js'
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs'

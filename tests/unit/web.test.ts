@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { createClient, type AgentCard } from 'fridai-sdk/a2a'
+import { createClient, type AgentCard } from '@kinyo/harness/a2a'
 import { webChannel, type WebOptions } from '../../packages/being/src/web.js'
 import type { ChannelPort } from '../../packages/being/src/social.js'
 

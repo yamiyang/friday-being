@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import type { Task, TaskState } from 'fridai-sdk/a2a'
+import type { Task, TaskState } from '@kinyo/harness/a2a'
 import { durableTasks } from '../../packages/being/src/tasks.js'
 
 const make = (

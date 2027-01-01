@@ -1,6 +1,6 @@
 {
-  "name": "friday-being",
-  "version": "0.10.0-alpha.4",
+  "name": "@kinyo/being",
+  "version": "0.10.0-alpha.5",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.20.0",
@@ -23,10 +23,12 @@
     "checks": "node scripts/verify.mjs checks",
     "test": "pnpm build && pnpm typecheck && pnpm unit && pnpm checks",
     "start": "pnpm build && node bin/friday-being.mjs",
-    "pack:cli": "pnpm build && node scripts/pack-cli.mjs"
+    "pack:cli": "pnpm pack:npm",
+    "pack:npm": "pnpm build && node scripts/pack-cli.mjs && node --test tests/npm-pair.mjs",
+    "test:release": "node --experimental-test-coverage --test-coverage-include=scripts/release.mjs --test-coverage-include=scripts/pack-pair.mjs --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test tests/release.mjs"
   },
   "dependencies": {
-    "fridai-sdk": "file:vendor/fridai-sdk-3.3.0-alpha.9.tgz"
+    "@kinyo/harness": "file:vendor/kinyo-harness-3.3.0-alpha.10.tgz"
   },
   "devDependencies": {
     "vitest": "5.1.2",

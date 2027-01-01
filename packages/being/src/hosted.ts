@@ -1,4 +1,4 @@
-import { createFridaySession, type AgentOptions, type CompatibleOptions } from 'fridai-sdk'
+import { createFridaySession, type AgentOptions, type CompatibleOptions } from '@kinyo/harness'
 import { selfObservation, project, type Psyche, type Strategy } from './psyche.js'
 
 export type HostedObservation = {

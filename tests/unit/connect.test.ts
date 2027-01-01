@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createClient } from 'fridai-sdk/a2a'
+import { createClient } from '@kinyo/harness/a2a'
 import {
   openLibrary,
   type Channel,

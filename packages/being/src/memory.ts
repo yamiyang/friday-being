@@ -1,4 +1,4 @@
-import { ToolFailure } from 'fridai-sdk'
+import { ToolFailure } from '@kinyo/harness'
 import type { Strategy } from './psyche.js'
 import { digest, text, type initialize, type Note } from './store.js'
 import { rank, type Edge } from './graph.js'

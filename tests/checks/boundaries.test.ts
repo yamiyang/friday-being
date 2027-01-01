@@ -14,7 +14,7 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
     for (const { fileName } of ts.preProcessFile(src).importedFiles) {
       if (
         ['social', 'tasks', 'web'].some((name) => path === `packages/being/src/${name}.ts`) &&
-        fileName === 'fridai-sdk/a2a'
+        fileName === '@kinyo/harness/a2a'
       )
         continue
       if (path === 'packages/being/src/runtime.ts' && fileName === 'node:async_hooks') continue
@@ -37,7 +37,7 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
         ['node:fs', 'node:path', 'node:readline', 'node:stream'].includes(fileName)
       )
         continue
-      expect(fileName).toMatch(/^(?:node:(sqlite|crypto)|fridai-sdk|\.\/[a-z]+\.js)$/)
+      expect(fileName).toMatch(/^(?:node:(sqlite|crypto)|@kinyo\/harness|\.\/[a-z]+\.js)$/)
     }
   }
 })

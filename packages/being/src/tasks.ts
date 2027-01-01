@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Task, TaskStore } from 'fridai-sdk/a2a'
+import type { Task, TaskStore } from '@kinyo/harness/a2a'
 
 export interface DurableTasks extends TaskStore {
   /** Remember that this task may change files, so a crash leaves its outcome unknown. */

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import type { Body, ToolProvider } from 'fridai-sdk'
+import type { Body, ToolProvider } from '@kinyo/harness'
 import { createBodyAuthority, openBeing } from '../../packages/being/src/index.js'
 import { script } from '../script.js'
 

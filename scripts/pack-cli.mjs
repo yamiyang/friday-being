@@ -1,34 +1,38 @@
+import { packPair } from './pack-pair.mjs'
 import { execFileSync } from 'node:child_process'
-import { cpSync, readFileSync, realpathSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, readdirSync, readFileSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const { name, version, engines, bin, exports } = JSON.parse(readFileSync('package.json', 'utf8'))
-const sdk = realpathSync('node_modules/fridai-sdk')
+const sdk = realpathSync('node_modules/@kinyo/harness')
 const dependency = JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'))
 const stage = mkdtempSync(join(tmpdir(), 'friday-being-pack-'))
 try {
   const manifest = {
     name,
+    description: 'Friday Being, a persistent agent runtime and CLI powered by Friday Harness',
+    repository: { type: 'git', url: 'git+https://github.com/yamiyang/friday-being.git' },
     version,
     engines,
     type: 'module',
     bin,
     exports,
-    dependencies: { 'fridai-sdk': dependency.version },
-    bundledDependencies: ['fridai-sdk'],
+    dependencies: { '@kinyo/harness': dependency.version },
+    bundledDependencies: ['@kinyo/harness'],
     license: 'UNLICENSED',
   }
-  writeFileSync(join(stage, 'package.json'), JSON.stringify(manifest, null, 2))
-  for (const path of ['README.md', 'bin', 'dist'])
-    cpSync(path, join(stage, path), { recursive: true, filter: (file) => !file.endsWith('.tgz') })
-  cpSync(sdk, join(stage, 'node_modules/fridai-sdk'), { recursive: true })
-  const packed = execFileSync(
-    'npm',
-    ['pack', '--offline', '--ignore-scripts', '--json', '--pack-destination', resolve('dist')],
-    { cwd: stage, encoding: 'utf8' },
-  )
-  const archive = resolve('dist', JSON.parse(packed)[0].filename)
+  for (const path of ['README.md', 'bin/friday-being.mjs']) cpSync(path, join(stage, path))
+  for (const file of readdirSync('packages/being/src')) {
+    if (!file.endsWith('.ts')) continue
+    for (const ext of ['.js', '.d.ts']) {
+      const path = join('dist', file.slice(0, -3) + ext)
+      cpSync(path, join(stage, path))
+    }
+  }
+  cpSync(sdk, join(stage, 'node_modules/@kinyo/harness'), { recursive: true })
+  const archive = resolve('dist', 'kinyo-being-' + version + '.tgz')
+  packPair(stage, manifest, archive)
   execFileSync(process.execPath, ['tests/check-cli.mjs', archive], { stdio: 'inherit' })
   console.log(archive)
 } finally {

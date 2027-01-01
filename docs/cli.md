@@ -113,9 +113,11 @@ See [hosted sessions](host.md#hosted-sessions) for the isolation, retention and 
 
 ## Install the terminal command
 
+After the first [npm prerelease](releasing.md), install either `friday-being@next` or `@kinyo/being@next` globally. Both provide the same command. To install the self-contained archive from source:
+
 ```sh
 pnpm pack:cli
-npm install -g --ignore-scripts ./dist/friday-being-0.9.0-alpha.7.tgz
+npm install -g --ignore-scripts ./dist/npm/kinyo-being.tgz
 friday-being chat
 friday-being run "What do you remember about my preferences?"
 FRIDAY_BEING_NAME=Alice friday-being chat

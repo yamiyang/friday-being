@@ -15,7 +15,7 @@ import {
   type Plugin,
   type State,
   type ToolProvider,
-} from 'fridai-sdk'
+} from '@kinyo/harness'
 import {
   atomic,
   initialize,
@@ -623,6 +623,6 @@ export {
   type Body,
   type BodyRequest,
   type BodyStatus,
-} from 'fridai-sdk'
+} from '@kinyo/harness'
 
 export { dreamLinks } from './dream.js'

@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { osVault, listenRuntime, runtimeClient, ensureRuntime } from '../dist/client.js'
+import { pluginLocations } from '../dist/plugins.js'
 import { main } from '../dist/cli.js'
 
 // Let Node print pending import warnings (notably node:sqlite) before readline draws the prompt.
@@ -15,11 +16,10 @@ if (args.length === 1 && args[0] === 'serve') {
   try {
     // Only load the adjacent bundled plugin or the sibling global installation.
     // Never resolve code from a workspace, a message or an IPC-provided path.
-    const location = new URL(import.meta.url)
-    const module = location.pathname.endsWith('/node_modules/friday-being/bin/friday-being.mjs')
-      ? new URL('../../fridai-chat/dist/channel.mjs', location)
-      : new URL('./channel.mjs', location)
-    const adapter = existsSync(module) ? (await import(module.href)).createAdapter() : undefined
+    const module = pluginLocations(import.meta.url)
+      .map((href) => new URL(href))
+      .find((url) => existsSync(url))
+    const adapter = module ? (await import(module.href)).createAdapter() : undefined
     const vault = osVault(process.platform, (file, args, input) =>
       execFileSync(file, args, {
         input,

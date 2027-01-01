@@ -1,4 +1,4 @@
-import type { ChatInput, ModelProvider, ModelEvent, Reply } from 'fridai-sdk'
+import type { ChatInput, ModelProvider, ModelEvent, Reply } from '@kinyo/harness'
 import { expect } from 'vitest'
 type Step = (input: ChatInput, signal: AbortSignal) => Reply | Promise<Reply>
 export function script(...steps: (string | Step)[]) {

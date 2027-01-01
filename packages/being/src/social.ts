@@ -8,7 +8,7 @@ import {
   type BodyGrantSet,
   type Consent,
   type ToolProvider,
-} from 'fridai-sdk'
+} from '@kinyo/harness'
 import {
   createClient,
   createRpc,
@@ -20,7 +20,7 @@ import {
   type Task,
   type TaskState,
   type Update,
-} from 'fridai-sdk/a2a'
+} from '@kinyo/harness/a2a'
 import type { BodyAccess, Outcome, Turn } from './index.js'
 import { digest, text } from './store.js'
 import type { DurableTasks } from './tasks.js'
