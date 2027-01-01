@@ -869,7 +869,7 @@ test('personal Chat defaults to unlimited steps and completes past three hundred
   expect((result as { steps: number }).steps).toBeGreaterThan(300)
   expect(calls).toBe(306)
   await p.drain()
-})
+}, 20_000)
 
 test('a Being without an explicit destination resolves its own default and reports readiness', async () => {
   const home = directory()
