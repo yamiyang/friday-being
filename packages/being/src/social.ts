@@ -78,6 +78,8 @@ export interface SocialOptions {
   contacts: () => readonly Person[]
   /** Resolve an outgoing address without granting inbound access. */
   outbound?(address: string): Person | undefined
+  /** An authenticated host may allow ordinary text over an encrypted agent channel. */
+  directSend?(recipient: string): boolean
   channels: readonly Channel[]
   tasks: DurableTasks
   now: () => number
@@ -101,6 +103,7 @@ export interface Social {
   tools: ToolProvider
   /** Who would receive a message, and whether only that contact could read it. */
   recipient(id: string): { name: string; endToEnd: boolean } | undefined
+  canSendDirectly?(address: string): boolean
   uncertain(): { principal: string; task: Task }[]
   settle(principal: string, id: string, succeeded: boolean, text: string): Promise<void>
   close(): Promise<void>
@@ -364,6 +367,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
       from: person.name,
       endToEnd: channel.endToEnd,
       status: person.kind === 'human' && status === 'completed' && !reply ? 'delivered' : status,
+      ...(status === 'unknown' && { delivery: 'unconfirmed' }),
       task,
       text: reply.slice(0, MAX_REPLY),
       ...(reply.length > MAX_REPLY && { truncated: true }),
@@ -478,6 +482,14 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
   return {
     tools,
     contacts,
+    canSendDirectly(address) {
+      const entry = find(address, true)
+      return !!(
+        entry?.channel?.endToEnd &&
+        entry.person.kind === 'agent' &&
+        options.directSend?.(entry.person.id)
+      )
+    },
     recipient(id) {
       const entry = find(id, true)
       return entry?.open

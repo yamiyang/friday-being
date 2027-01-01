@@ -28,6 +28,7 @@ export interface ConnectOptions
     | 'self'
     | 'contacts'
     | 'outbound'
+    | 'directSend'
     | 'channels'
     | 'sign'
     | 'verify'
@@ -334,7 +335,7 @@ function connectBeing(
     emit: (event: Event) => void,
     signal: AbortSignal,
     event: string = randomUUID(),
-    channel: Pick<Social, 'tools' | 'recipient'> | undefined = social,
+    channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined = social,
     plugins: readonly ToolProvider[] = [],
   ): Promise<Reply> {
     if (!config) throw Error('MISSING_PROVIDER')
@@ -353,7 +354,7 @@ function connectBeing(
     emit: (event: Event) => void,
     signal: AbortSignal,
     event: string,
-    channel: Pick<Social, 'tools' | 'recipient'> | undefined,
+    channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined,
     plugins: readonly ToolProvider[],
   ): Promise<Reply> {
     const toolProviders = channel ? [channel.tools, ...plugins] : plugins
@@ -438,8 +439,10 @@ function connectBeing(
             `To ${contact.name}. The operator of this agent can read it.`,
           )
     }
-    const review: BodyAccess['review'] = ({ name, args }, over) =>
-      new Promise<boolean>((resolve) => {
+    const review: BodyAccess['review'] = async ({ name, args }, over) => {
+      if (name === 'contact.send' && !over.aborted && channel?.canSendDirectly?.(args.to!))
+        return true
+      return new Promise<boolean>((resolve) => {
         const cancel = () => finish(false)
         function finish(allow: boolean) {
           over.removeEventListener('abort', cancel)
@@ -458,6 +461,7 @@ function connectBeing(
           cancel()
         }
       })
+    }
     let access: BodyAccess | undefined
     try {
       access = person.access(session, review)

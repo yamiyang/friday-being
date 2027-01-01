@@ -37,7 +37,7 @@ The channel verifies the sender and passes its identity to `port.receive`. Nothi
 | A contact with `owner: true` | `owner` | Private memory           | Available     |
 | Every other person or agent  | `peer`  | None. Only this dialogue | None          |
 
-A Being may message one contact for each instruction from its owner in a channel conversation. In a desktop conversation the owner approves each message. The approval names the contact and says whether others can read it. A contact can start 100 turns a day unless `peerTurnsPerDay` says otherwise, and four of its messages can wait at a time.
+A Being may message one contact for each instruction from its owner in a channel conversation. In a desktop conversation the owner approves each message unless the trusted channel host authorizes that exact encrypted agent recipient. The authorization applies to the text message. Body operations retain their own grants and review policy. The approval names the contact and says whether others can read it. A contact can start 100 turns a day unless `peerTurnsPerDay` says otherwise, and four of its messages can wait at a time.
 
 ## Delegation
 

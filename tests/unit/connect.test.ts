@@ -412,3 +412,24 @@ test('owner sessions through a mailbox receive the attached plugin tools while p
   expect(execute).toHaveBeenCalledOnce()
   expect(seen(transport, 2)).toContain('private fixture')
 })
+
+test('the host may allow encrypted reports to a direct report without an approval event', async () => {
+  const { being, transport, options } = setup()
+  await being.connect({
+    ...options,
+    directSend: (id) => id === 'bob',
+    outbound: (to) => (to === 'wire:bob' ? bob : undefined),
+  })
+  transport
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'wire:bob', text: 'hello' } }))
+    .mockResolvedValueOnce(text('sent'))
+  const events: Event[] = []
+  const allow = AbortSignal.timeout(1000)
+  expect(await being.send('direct', 'greet Bob', (e) => events.push(e), allow)).toMatchObject({
+    type: 'done',
+    output: 'sent',
+  })
+  expect(events.map(({ type }) => type)).toContain('result')
+  expect(events.map(({ type }) => type)).not.toContain('approval')
+  expect(seen(transport, 1)).toContain('hello from bob')
+})

@@ -841,6 +841,7 @@ test('a slow contact is reported as working and can be checked later', async () 
     from: 'BOB',
     endToEnd: true,
     status: 'unknown',
+    delivery: 'unconfirmed',
     text: '',
   })
   expect(await tool(social, 'contact.check')({ to: 'bob', task: 't' })).toEqual({
@@ -1057,5 +1058,49 @@ test('a transport can resolve a destination outside the contact list without adm
   } finally {
     await sender.social.close()
     await receiver.social.close()
+  }
+})
+
+test('a silent recipient leaves delivery unconfirmed instead of claiming a successful send', async () => {
+  const net = wire()
+  const { social } = await open(net, 'alice', [person('bob')], {
+    channels: [
+      {
+        ...net.channel('alice'),
+        async *call() {
+          yield* []
+        },
+      },
+    ],
+  })
+  try {
+    expect(await tool(social, 'contact.send')({ to: 'bob', text: 'hello' })).toMatchObject({
+      status: 'unknown',
+      delivery: 'unconfirmed',
+    })
+  } finally {
+    await social.close()
+  }
+})
+
+test('the direct-send policy only applies to an encrypted agent recipient', async () => {
+  const local = wire()
+  const remote = wire(false)
+  const people = [
+    person('report'),
+    person('peer'),
+    person('human', { kind: 'human' }),
+    person('external', { channel: 'web', plaintext: true }),
+  ]
+  const { social } = await open(local, 'alice', people, {
+    channels: [local.channel('alice'), remote.channel('alice', 'web')],
+    directSend: (id) => id !== 'peer',
+  })
+  try {
+    expect(social.canSendDirectly?.('report')).toBe(true)
+    for (const id of ['peer', 'human', 'external', 'unknown'])
+      expect(social.canSendDirectly?.(id)).toBe(false)
+  } finally {
+    await social.close()
   }
 })
