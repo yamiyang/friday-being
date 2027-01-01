@@ -10,6 +10,25 @@ type Audience = View['audience']
 // still holds the old ID can no longer read or write anything.
 export function transcripts(db: DatabaseSync, space: string) {
   const cached = new Map<number, { session: string; archive: ContextArchive }>()
+  /** Retire overlapping duplicate blocks from older writers, keeping one ordered cover. */
+  function heal(window: number) {
+    const live = db
+      .prepare(
+        'SELECT id,first,last FROM block_v1 WHERE window=? AND retired=0 ORDER BY first,last DESC,id DESC',
+      )
+      .all(window) as { id: number; first: number; last: number }[]
+    const kept: typeof live = []
+    for (const block of live) {
+      const previous = kept.at(-1)
+      if (!previous || block.first > previous.last) {
+        kept.push(block)
+        continue
+      }
+      const retire = block.last > previous.last ? previous : block
+      if (retire === previous) kept[kept.length - 1] = block
+      db.prepare('UPDATE block_v1 SET retired=1 WHERE window=? AND id=?').run(window, retire.id)
+    }
+  }
   /** Continue a window, or start an empty one if it was opened under other terms. */
   function open(session: string, audience: Audience, view: string) {
     for (const row of db
@@ -31,7 +50,9 @@ export function transcripts(db: DatabaseSync, space: string) {
     const row = db
       .prepare('SELECT id FROM window_v1 WHERE space=? AND session=? AND audience=?')
       .get(space, session, audience)!
-    return Number(row.id)
+    const window = Number(row.id)
+    heal(window)
+    return window
   }
   function next(table: 'message_v1' | 'block_v1', window: number) {
     const row = db.prepare(`SELECT COALESCE(MAX(id),0)+1 AS id FROM ${table} WHERE window=?`)
@@ -54,6 +75,9 @@ export function transcripts(db: DatabaseSync, space: string) {
       db.prepare('SELECT session FROM window_v1 WHERE id=?').get(window)!.session,
     )
     const value: ContextArchive = {
+      get shared() {
+        return value
+      },
       append({ turn, role, tool, content }) {
         const id = next('message_v1', window)
         db.prepare('INSERT INTO message_v1 VALUES(?,?,?,?,?,?)').run(
@@ -86,6 +110,20 @@ export function transcripts(db: DatabaseSync, space: string) {
         return atomic(db, () => {
           if (!db.prepare('SELECT 1 FROM window_v1 WHERE id=?').get(window))
             throw Error('STALE_WINDOW')
+          const live = db
+            .prepare('SELECT id,first,last FROM block_v1 WHERE window=? AND retired=0')
+            .all(window) as { id: number; first: number; last: number }[]
+          const ids = new Set(live.map((row) => Number(row.id)))
+          if (
+            sources.some((id) => !ids.has(id)) ||
+            live.some(
+              (row) =>
+                !sources.includes(Number(row.id)) &&
+                Number(row.first) <= to &&
+                from <= Number(row.last),
+            )
+          )
+            throw Error('STALE_COMPACTION')
           const id = next('block_v1', window)
           db.prepare('INSERT INTO block_v1 VALUES(?,?,?,?,?,?,?,?,0)').run(
             window,

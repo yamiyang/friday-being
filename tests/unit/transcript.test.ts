@@ -13,6 +13,8 @@ import {
 } from '@kinyo/harness'
 import { createBodyAuthority, openBeing } from '../../packages/being/src/index.js'
 import { script } from '../script.js'
+import { transcripts } from '../../packages/being/src/transcript.js'
+import { initialize } from '../../packages/being/src/store.js'
 
 const scope = { tenant: 'org', owner: 'self', id: 'alice' }
 const options = { scope, now: () => 1, allowance: { interactive: 10_000_000 }, maxOutput: 2048 }
@@ -250,5 +252,51 @@ test('an unusable context size is rejected before the store is touched', () => {
   for (const context of [0, NaN, 1.5])
     expect(() => openBeing(db, { ...options, context })).toThrow('INVALID_BUDGET')
   expect(db.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get()!.n).toBe(0)
+  db.close()
+})
+
+test('overlapping summary blocks from older writers are healed when a window opens', () => {
+  const db = new DatabaseSync(':memory:')
+  const store = initialize(db, scope)
+  const windows = transcripts(db, store.key)
+  const window = windows.open('s', 'owner', 'view')
+  const insert = db.prepare('INSERT INTO block_v1 VALUES(?,?,?,?,?,?,?,?,0)')
+  insert.run(window, 1, 2, 1, 10, '[]', '[]', 'first')
+  insert.run(window, 2, 1, 1, 8, '[]', '[]', 'contained')
+  insert.run(window, 3, 1, 5, 15, '[]', '[]', 'extends')
+  insert.run(window, 4, 1, 16, 20, '[]', '[]', 'normal')
+  windows.open('s', 'owner', 'view')
+  expect(
+    db
+      .prepare('SELECT id FROM block_v1 WHERE window=? AND retired=0 ORDER BY id')
+      .all(window)
+      .map((row) => Number(row.id)),
+  ).toEqual([3, 4])
+  db.close()
+})
+
+test('a transcript rejects summary commits with retired sources or overlapping live blocks', () => {
+  const db = new DatabaseSync(':memory:')
+  const store = initialize(db, scope)
+  const windows = transcripts(db, store.key)
+  const window = windows.open('s', 'owner', 'view')
+  const archive = windows.archive(window)
+  for (let i = 0; i < 6; i++) archive.append({ role: 'user', content: 'm' + i })
+  const first = archive.commit({ level: 1, from: 1, to: 2, sources: [], tools: [], content: 'a' })
+  const second = archive.commit({ level: 1, from: 3, to: 4, sources: [], tools: [], content: 'b' })
+  const third = archive.commit({ level: 1, from: 5, to: 6, sources: [], tools: [], content: 'c' })
+  expect(archive.shared).toBe(archive)
+  expect({ ...archive }.shared).toBe(archive)
+  const commit = (level: number, from: number, to: number, sources: number[]): number =>
+    archive.commit({ level, from, to, sources, tools: [], content: 'x' })
+  expect(() => commit(2, 1, 2, [first, 999])).toThrow('STALE_COMPACTION')
+  expect(() => commit(1, 1, 2, [])).toThrow('STALE_COMPACTION')
+  expect(() => commit(1, 2, 4, [])).toThrow('STALE_COMPACTION')
+  expect(() => commit(2, 1, 4, [first, third])).toThrow('STALE_COMPACTION')
+  const merged = commit(2, 1, 4, [first, second])
+  expect(merged).toBeGreaterThan(third)
+  expect(() => commit(2, 1, 4, [first, second])).toThrow('STALE_COMPACTION')
+  windows.close('s')
+  expect(() => commit(2, 1, 2, [merged])).toThrow('STALE_WINDOW')
   db.close()
 })

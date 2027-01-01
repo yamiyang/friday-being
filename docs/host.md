@@ -51,7 +51,7 @@ The session list is ordered by latest recorded activity. Both tools paginate, wi
 
 Each session and audience has its own stored conversation. Friday Harness [condenses it in levels](https://github.com/yamiyang/friday/blob/main/docs/sdk.md#long-conversations) as the context fills, and the model can read any original message back with `context.recall`. Being stores the record, charges the summary requests and decides when the record must go.
 
-Being prepares summaries ahead of time. When history passes 60 percent of its room, or after a turn grows the conversation, it condenses older turns and tool results in the background. The next request uses the prepared block. Recent history and summaries each target 15 percent of the remaining space after required input, leaving about 70 percent free. The newest tool result can exceed that target. A turn waits for an in-flight preparation or falls back to a blocking summary only when no prepared block is sufficient.
+Being prepares summaries ahead of time. When history passes 60 percent of its room, or after a turn grows the conversation, it condenses older turns and tool results in the background. The next request uses the prepared block. Recent history and summaries each target 15 percent of the remaining space after required input, leaving about 70 percent free. The newest tool result can exceed that target. A turn waits for an in-flight preparation or falls back to a blocking summary only when no prepared block is sufficient. Wrappers share the record identity, and a summary that loses a race is discarded rather than stored as an overlapping block. Overlaps left by older builds are retired when a window opens.
 
 - **Storage** — Messages, tool results and summaries are kept as plaintext in the personal SQLite store with mode 0600, beside the memories. Nothing is removed by condensing.
 - **Background preparation** — One preparation runs for a conversation at a time. Its allowance is prepaid from the interactive wallet without occupying the next turn, refunded for unused output and charged in full when the result is unknown. It is skipped when the remaining allowance cannot cover its budget. It stores nothing when the model fails or is cancelled; closing, ending the session, retracting a source or changing access cancels it. Set `backgroundCompaction: false` on `openBeing` to use only the blocking path.
@@ -161,23 +161,27 @@ An application can pass a list of `BeingPlugin` objects to `listenRuntime`. A co
 
 ```js
 export function createPlugins() {
-  return [{
-    id: 'example.clock',
-    tools() {
-      return {
-        name: 'clock',
-        version: '1',
-        tools: [{
-          name: 'clock.read',
-          description: 'Read the current time.',
-          fields: [],
-          write: false,
-          approval: false,
-          execute: () => new Date().toISOString(),
-        }],
-      }
+  return [
+    {
+      id: 'example.clock',
+      tools() {
+        return {
+          name: 'clock',
+          version: '1',
+          tools: [
+            {
+              name: 'clock.read',
+              description: 'Read the current time.',
+              fields: [],
+              write: false,
+              approval: false,
+              execute: () => new Date().toISOString(),
+            },
+          ],
+        }
+      },
     },
-  }]
+  ]
 }
 ```
 
