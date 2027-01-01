@@ -1,3 +1,4 @@
+import type { Vault } from './vault.js'
 import type { ChannelSync, ChannelAdapter } from './online.js'
 import type { Social } from './social.js'
 import { randomUUID } from 'node:crypto'
@@ -10,6 +11,7 @@ import type { openRuntime, Event, Reply, Provider } from './client.js'
 type Runtime = ReturnType<typeof openRuntime>
 type Control =
   | ChannelSync
+  | { op: 'mailbox'; name: string; action: 'enroll' | 'unenroll' | 'channels-status' }
   | { op: 'hasChannels' }
   | { op: 'relay'; path: string }
   | { op: 'ping' }
@@ -22,17 +24,19 @@ type Control =
   | { op: 'approve'; task: TurnKey; id: string; allow: boolean }
   | { op: 'resolve'; task: TurnKey; note: string }
   | { op: 'forget'; name: string; session: string }
-type Response<T extends Control> = T extends ChannelSync
-  ? Awaited<ReturnType<Runtime['channels']['sync']>>
-  : T extends { op: 'relay' }
-    ? string
-    : T extends { op: 'read' }
-      ? NonNullable<ReturnType<Runtime['read']>> | null
-      : T extends { op: 'recent' }
-        ? ReturnType<Runtime['recent']>
-        : T extends { op: 'ping' }
-          ? string
-          : boolean
+type Response<T extends Control> = T extends { op: 'mailbox' }
+  ? Awaited<ReturnType<Runtime['channels']['mailbox']>>
+  : T extends ChannelSync
+    ? Awaited<ReturnType<Runtime['channels']['sync']>>
+    : T extends { op: 'relay' }
+      ? string
+      : T extends { op: 'read' }
+        ? NonNullable<ReturnType<Runtime['read']>> | null
+        : T extends { op: 'recent' }
+          ? ReturnType<Runtime['recent']>
+          : T extends { op: 'ping' }
+            ? string
+            : boolean
 const protocol = 'being/1'
 function path(home: string) {
   const file = join(privateRoot(home), 'r.sock')
@@ -43,6 +47,8 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
   const { version, command: c } = JSON.parse(request) as { version: string; command: Control }
   if (version !== protocol) throw Error('INCOMPATIBLE_RUNTIME')
   switch (c.op) {
+    case 'mailbox':
+      return rt.channels.mailbox(c.name, c.action)
     case 'hasChannels':
       return rt.channels.available
     case 'relay':
@@ -83,9 +89,10 @@ export function listener(open: typeof openRuntime) {
     env: NodeJS.ProcessEnv,
     transport: NonNullable<Provider['transport']>,
     adapter?: ChannelAdapter,
+    vault?: Vault,
   ) {
     const file = path(home)
-    const rt = open(home, env, transport, adapter)
+    const rt = open(home, env, transport, adapter, vault)
     const server = createServer({ allowHalfOpen: true }, (socket) => {
       let data = ''
       socket.setTimeout(5000, () => socket.destroy())
@@ -107,6 +114,7 @@ export function listener(open: typeof openRuntime) {
         })
     })
     try {
+      await rt.channels.restore()
       // Only the exclusive journal owner can remove an orphaned socket.
       const previous = lstatSync(file, { throwIfNoEntry: false })
       if (previous) {

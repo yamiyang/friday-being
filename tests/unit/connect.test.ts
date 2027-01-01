@@ -344,3 +344,48 @@ test('a runtime turn uses the connected Being channel without giving the service
     await server.close()
   }
 })
+
+test('an authenticated peer has distinct conversation, delegation and disclosure rights', async () => {
+  const { being, options, transport, hear, authorize } = setup()
+  let scope: 'chat' | 'delegate' | 'results' = 'chat'
+  await being.connect({ ...options, contacts: () => [boss, { ...bob, access: scope }] })
+  transport.mockResolvedValueOnce(text('hello'))
+  expect((await hear('bob', 'chat')).text).toBe('hello')
+  expect(seen(transport, 0)).not.toContain('fs_read')
+  scope = 'delegate'
+  transport.mockResolvedValueOnce(read()).mockResolvedValueOnce(text('very secret'))
+  expect((await hear('bob', 'do it')).text).toBe('Completed. Results are private.')
+  expect(authorize).toHaveBeenCalledOnce()
+  scope = 'results'
+  transport.mockResolvedValueOnce(text('allowed'))
+  expect((await hear('bob', 'show')).text).toBe('allowed')
+  expect(seen(transport, 3)).not.toContain('very secret')
+})
+test('a grant can route to another Being and rejects an owner substituted at signing', async () => {
+  const { being, options, transport, hear, authorize } = setup()
+  const guardian: Person = { ...bob, id: 'guardian' }
+  await being.connect({
+    ...options,
+    contacts: () => [boss, bob, guardian],
+    bodyOwners: { local: 'guardian' },
+  })
+  transport.mockResolvedValueOnce(write())
+  expect((await hear('bob', 'write')).state).toBe('TASK_STATE_FAILED')
+  expect(authorize.mock.calls[0]![0]).toBe('guardian')
+  authorize.mockImplementationOnce(async (_, q) => 'guardian:' + q.challenge)
+  transport.mockResolvedValueOnce(read()).mockResolvedValueOnce(text('done'))
+  expect((await hear('bob', 'read')).text).toBe('done')
+})
+
+test('two simultaneous Body grants route only the chosen one to its bound owner', async () => {
+  const { library, being, transport, options, hear, authorize } = setup({
+    FRIDAY_BODY_URL: 'https://worker.invalid',
+  })
+  library.bodies.transfer('River', 'borrowed', 1, 'remote')
+  await being.connect({ ...options, bodyOwners: { remote: 'bob' } })
+  transport
+    .mockResolvedValueOnce(tool({ name: 'fs_read', args: { body: 'local', path: 'plan.txt' } }))
+    .mockResolvedValueOnce(text('ok'))
+  expect((await hear('bob', 'read locally')).text).toBe('ok')
+  expect(authorize.mock.calls[0]![0]).toBe('boss')
+})

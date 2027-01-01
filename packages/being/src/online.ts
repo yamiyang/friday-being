@@ -1,3 +1,4 @@
+import type { enrollment } from './vault.js'
 import type { Connection, ConnectOptions, openLibrary, Provider } from './client.js'
 import type { Submission } from './runtime.js'
 import { digest, text } from './store.js'
@@ -5,7 +6,7 @@ import { digest, text } from './store.js'
 /** A trusted host supplies transport bindings at launch. IPC never selects executable code. */
 export interface ChannelAdapter {
   relay(path: string): Promise<string>
-  open(config: unknown): ConnectOptions
+  open(config: unknown): ConnectOptions | Promise<ConnectOptions>
   close(): Promise<void>
 }
 type Entry = Pick<Submission, 'identity' | 'model' | 'cwd' | 'localExec' | 'criticTokens'> & {
@@ -21,10 +22,12 @@ export interface ChannelSync {
 }
 type Store = ReturnType<typeof openLibrary>
 type Link = {
+  entry: Entry
   scope: string
   owner: string
   binding: string
   actor: ReturnType<Store['open']>
+  relayReady?: () => boolean
   connection: Connection
   close(): Promise<void>
 }
@@ -33,6 +36,7 @@ export function online(
   adapter: ChannelAdapter | undefined,
   transport: NonNullable<Provider['transport']>,
   store: (entry: Entry) => Store,
+  saved: ReturnType<typeof enrollment>,
 ) {
   const links = new Map<string, Link>()
   let tail: Promise<unknown> = Promise.resolve()
@@ -40,14 +44,15 @@ export function online(
     if (!adapter) throw Error('NO_CHANNEL_ADAPTER')
     return adapter
   }
-  async function sync({ scope, owner, entries, settle }: ChannelSync) {
+  async function sync({ scope, owner, entries, settle }: ChannelSync, restoring = false) {
     const host = plugin()
     const wanted = new Map(
       entries.map((e) => [text(e.identity.name), { entry: e, binding: digest(owner, e) }]),
     )
+    if (!restoring) saved.invalidate(scope, wanted)
     // Retire the previous device before accepting a replacement, including an empty roster.
     for (const [name, link] of links) {
-      if (link.scope === scope && link.binding !== wanted.get(name)?.binding) {
+      if (!restoring && link.scope === scope && link.binding !== wanted.get(name)?.binding) {
         links.delete(name)
         await link.close()
       }
@@ -60,8 +65,11 @@ export function online(
         const library = store(entry)
         try {
           const actor = library.open(entry.identity, { ...entry.model, transport })
-          const connection = await actor.connect(host.open(entry.config))
+          const options = await host.open(entry.config)
+          const connection = await actor.connect(options)
           link = {
+            relayReady: options.relayReady,
+            entry,
             scope,
             owner,
             binding,
@@ -77,11 +85,42 @@ export function online(
       }
       if (settle?.name === name)
         await link.connection.settle(settle.contact, settle.task, settle.succeeded, settle.text)
-      status.push({ name, tools: link.actor.tools, uncertain: link.connection.uncertain() })
+      status.push({
+        name,
+        relayReady: link.relayReady?.(),
+        tools: link.actor.tools,
+        uncertain: link.connection.uncertain(),
+      })
     }
     return status
   }
   return {
+    restore: () => saved.restore((update) => sync(update, true)),
+    async mailbox(name: string, action: 'channels-status' | 'enroll' | 'unenroll') {
+      await tail
+      const link = links.get(name)
+      const id = saved.identity(name)
+      if (action === 'enroll') {
+        if (!link) throw Error('NOT_CONNECTED')
+        saved.save(id, link.binding, {
+          op: 'channels',
+          scope: link.scope,
+          owner: link.owner,
+          entries: [link.entry],
+        })
+      }
+      if (action === 'unenroll') saved.remove(id)
+      const enrolled = saved.has(id)
+      return {
+        id,
+        name,
+        providerConfigured: !!link?.entry.model,
+        relayReady: link?.relayReady?.(),
+        connected: !!link,
+        enrolled,
+        locked: enrolled && !link,
+      }
+    },
     available: !!adapter,
     busy: () => [...links.values()].some((link) => link.actor.receiving),
     receiving: (name: string) => links.get(name)?.actor.receiving,

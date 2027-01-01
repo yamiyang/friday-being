@@ -26,7 +26,7 @@ interface Host {
   transport?: CompatibleOptions['transport']
 }
 const help =
-  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | serve | shutdown | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
+  'friday-being [chat [--no-body|--trust] | run [--no-body|--trust] "message" | serve | shutdown | channels-status | enroll | unenroll | turns | inspect SESSION ID | cancel SESSION ID | resolve SESSION ID NOTE | start | stop | tick | life | status | critic | psyche | sleep | memory | fund AMOUNT | hold EVENT | reconcile EVENT USED | --help]\n'
 // A shell-independent credential reference must be bound to the saved destination.
 function fromKeychain(home: string, lookup: Host['keychain'], baseURL: string, apiKeyEnv: string) {
   const file = join(home, '.friday', 'being', 'keychain.json')
@@ -111,6 +111,9 @@ export async function main(argv: string[], host: Host): Promise<number> {
         {
           chat: 1,
           turns: 1,
+          enroll: 1,
+          unenroll: 1,
+          'channels-status': 1,
           inspect: 3,
           cancel: 3,
           resolve: 4,
@@ -141,6 +144,13 @@ export async function main(argv: string[], host: Host): Promise<number> {
   let error = 'Cannot open the personal SQLite store.'
   try {
     const name = host.env.FRIDAY_BEING_NAME ?? 'Friday'
+    if (command === 'enroll' || command === 'unenroll' || command === 'channels-status') {
+      error =
+        'Bring the Being online in Chat and unlock the OS key store. Check runtime compatibility.'
+      const client = await host.runtime!()
+      print(JSON.stringify(await client.call({ op: 'mailbox', action: command, name })))
+      return 0
+    }
     if (
       command === 'turns' ||
       command === 'inspect' ||

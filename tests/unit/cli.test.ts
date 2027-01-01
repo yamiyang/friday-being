@@ -952,3 +952,23 @@ test('a CLI workspace opt-out cannot be relaxed by a shared service', async () =
     await service.close()
   }
 })
+
+test('mailbox commands target a single name and never require a model', async () => {
+  const { home, run, transport } = session()
+  const server = await listenRuntime(home, {}, transport)
+  try {
+    for (const command of ['channels-status', 'unenroll', 'enroll']) {
+      const result = await run([command], {}, '', async () => runtimeClient(home))
+      if (command === 'enroll') expect(result.output).toContain('Bring')
+      else
+        expect(JSON.parse(result.output)).toMatchObject({
+          connected: false,
+          enrolled: false,
+          locked: false,
+        })
+    }
+    expect(transport).not.toHaveBeenCalled()
+  } finally {
+    await server.close()
+  }
+})

@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
-import { listenRuntime, runtimeClient, ensureRuntime } from '../dist/client.js'
+import { osVault, listenRuntime, runtimeClient, ensureRuntime } from '../dist/client.js'
 import { main } from '../dist/cli.js'
 
 // Let Node print pending import warnings (notably node:sqlite) before readline draws the prompt.
@@ -20,7 +20,15 @@ if (args.length === 1 && args[0] === 'serve') {
       ? new URL('../../fridai-chat/dist/channel.mjs', location)
       : new URL('./channel.mjs', location)
     const adapter = existsSync(module) ? (await import(module.href)).createAdapter() : undefined
-    const server = await listenRuntime(home, process.env, fetch, adapter)
+    const vault = osVault(process.platform, (file, args, input) =>
+      execFileSync(file, args, {
+        input,
+        encoding: 'utf8',
+        timeout: 8000,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      }),
+    )
+    const server = await listenRuntime(home, process.env, fetch, adapter, vault)
     const close = () => void server.close()
     process.once('SIGTERM', close)
     process.once('SIGINT', close)

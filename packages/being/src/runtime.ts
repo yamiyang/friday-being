@@ -1,3 +1,4 @@
+import { enrollment, type Vault } from './vault.js'
 import { online, type ChannelAdapter } from './online.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolFailure, type ToolContext, type HostTool } from 'fridai-sdk'
@@ -132,6 +133,7 @@ export function runtimeFactory(library: typeof openLibrary) {
     env: NodeJS.ProcessEnv,
     transport: NonNullable<Provider['transport']>,
     adapter?: ChannelAdapter,
+    vault?: Vault,
   ) {
     const db = journal(home)
     // Async reviews can outlive their turn. Attribute requests to the originating
@@ -183,7 +185,8 @@ export function runtimeFactory(library: typeof openLibrary) {
         lane,
       )
     }
-    const channels = online(adapter, transport, (entry) => workspace(entry, entry.noBody))
+    const saved = enrollment(db, vault)
+    const channels = online(adapter, transport, (entry) => workspace(entry, entry.noBody), saved)
     function resident({ name, cwd, identity, mode, model, localExec, criticTokens }: Submission) {
       const ceiling = Math.min(Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192), criticTokens ?? 8192)
       const binding = digest(
@@ -247,7 +250,9 @@ export function runtimeFactory(library: typeof openLibrary) {
       const { name, session, id, message, cwd, identity, mode, model, localExec } = input
       const key = scope(input)
       if (identity.name !== name) throw Error('INVALID_IDENTITY')
+      saved.identity(name)
       const fingerprint = digest(
+        ...(input.device ? [input.device] : []),
         text(message, 1048576),
         text(cwd, 4096),
         mode,

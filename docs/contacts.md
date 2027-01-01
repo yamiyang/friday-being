@@ -39,6 +39,12 @@ The channel verifies the sender and passes its identity to `port.receive`. Nothi
 
 A Being may message one contact for each instruction from its owner in a channel conversation. In a desktop conversation the owner approves each message. The approval names the contact and says whether others can read it. A contact can start 100 turns a day unless `peerTurnsPerDay` says otherwise, and four of its messages can wait at a time.
 
+## Delegation
+
+A contact can have an explicit `access` value. With `chat`, the peer receives no Body. With `delegate`, work can run but the peer receives only a completion receipt. With `results`, the reply can include results. Omission preserves the earlier behavior. Each explicit mode has a separate model conversation. This cannot retract material already delivered or revoke access to past tasks. Removal blocks new requests.
+
+The personal host may set `bodyOwners` to a map of Body names to signer contact IDs. The selected grant ID determines both the approval route and the expected signature. Choosing a signer discloses the operation and arguments to them. A requester's authority to ask for a task grants no signing rights.
+
 ## Bodies
 
 A contact can ask for work that needs a Body. The relationship of that Body decides who must agree.

@@ -2,11 +2,11 @@
 
 [Friday Being](../README.md) / Verification
 
-Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Friday Harness SDK. All model responses are synthetic. The unit gate covers the twenty executable TypeScript sources under `packages/being/src`. The SDK, development scripts, examples and independent checks are outside these counters.
+Local measurements use Node.js 22.23.2, pnpm 11.20.0, SQLite and the pinned Friday Harness SDK. All model responses are synthetic. The unit gate covers the twenty-one executable TypeScript sources under `packages/being/src`. The SDK, development scripts, examples and independent checks are outside these counters.
 
 ## Personal runtime
 
-The runtime build passed 321 unit cases across 20 executable source files with 100% statements, branches, functions and lines. Ten independent checks also passed. The tests use temporary homes, mock providers, real local sockets and SQLite. Regression cases include overlapping starts, conflicting IDs, concurrent individuals, interrupted writes, stale approvals, disconnect versus cancel, one-shot channel delivery, local workspace restrictions per-client Critic ceilings, channel registration, device rotation, isolation and shutdown.
+The runtime build passed 331 unit cases across 21 executable source files with 100% statements, branches, functions and lines. Ten independent checks also passed. The tests use temporary homes, mock providers, real local sockets and SQLite. Regression cases include overlapping starts, conflicting IDs, concurrent individuals, interrupted writes, stale approvals, disconnect versus cancel, one-shot channel delivery, local workspace restrictions per-client Critic ceilings, channel registration, device rotation, isolation, named signer routing, delegated result suppression, encrypted enrollment and shutdown. OS credential stores use injected test doubles. Real keychain prompts and login behavior were not tested.
 
 ## Test-first record
 
@@ -71,8 +71,8 @@ All four counters are fully covered in each file. The following are raw covered 
 | Total         |  1575/1575 | 1071/1071 |   343/343 | 1362/1362 |
 
 - `pnpm controls` checks empty, incomplete, unimported, omitted and stale coverage, plus a passing control.
-- `pnpm test` builds declarations, checks types and runs 285 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
-- `pnpm mutate` rejects 77 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation, contact identity, owner consent, channel encryption and turn order.
+- `pnpm test` builds declarations, checks types and runs 331 unit tests. It then runs ten independent checks without collecting coverage. These include a file-backed restart, two connections competing for the last allowance, 100 hidden associations, import boundaries and seeded graph and delivery properties.
+- `pnpm mutate` rejects 81 selected changes in a disposable copy. This is a targeted test of authorization, forgetting, reservations, settlement, learning permissions, feedback attribution, consolidation, attention, Critic attribution, daily admission, scheduling, contact consent, private associations, introspection, instruction isolation, contact identity, owner consent, channel encryption and turn order.
 - `pnpm pack:cli` installs the archive offline in an isolated directory, runs the actual command with a synthetic streaming gateway and checks memory, interrupted turns, Critic SSE requests and settlement across separate processes.
 
 No live provider, encrypted chat import, operating-system crash, distributed lease, external notification delivery or production billing behavior was tested. The [personal host guide](host.md) describes assumptions and recovery limits.

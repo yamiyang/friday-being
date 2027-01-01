@@ -735,3 +735,147 @@ test('an encrypted incoming turn protects its lane from idle shutdown', async ()
     await rt.close()
   }
 })
+
+test('enrollment is per identity, sealed by an OS secret, fails closed and survives a restart without a browser', async () => {
+  const { dir, transport } = setup()
+  const keys = new Map<string, string>()
+  const vault = {
+    read: (id: string) => keys.get(id)!,
+    write: (id: string, key: string) => {
+      keys.set(id, key)
+    },
+    remove: (id: string) => {
+      keys.delete(id)
+    },
+  }
+  const adapter = {
+    open: vi.fn(() => ({ self: 'a', channels: [], contacts: () => [] })),
+    relay: vi.fn(),
+    close: vi.fn(),
+  }
+  const start = () => client.listenRuntime(dir, {}, transport, adapter, vault)
+  const ipc = client.runtimeClient(dir)
+  const entry = { identity, model, cwd: dir, config: { key: 'secret-book' } }
+  const sync = {
+    op: 'channels',
+    scope: 'profile',
+    owner: 'device',
+    entries: [entry, { ...entry, identity: { ...identity, name: 'Ivy' } }],
+  } as const
+  const cmd = (action: 'enroll' | 'unenroll' | 'channels-status', name = 'Rio') =>
+    ipc.call({ op: 'mailbox', action, name })
+  let host = await start()
+  try {
+    await expect(cmd('enroll')).rejects.toThrow('NOT_CONNECTED')
+    await ipc.call(sync)
+    const first = await cmd('enroll')
+    expect(first).toMatchObject({ connected: true, enrolled: true, locked: false })
+    expect((await cmd('channels-status', 'Ivy')).enrolled).toBe(false)
+    expect(keys.size).toBe(1)
+    await host.close()
+    const file = readFileSync(join(dir, '.friday', 'being', 'runtime.sqlite')).toString()
+    for (const value of ['secret-book', model.apiKey, ...keys.values()])
+      expect(file).not.toContain(value)
+    host = await start()
+    expect(await cmd('channels-status')).toEqual(first)
+    expect(adapter.open).toHaveBeenCalledTimes(3)
+    expect((await cmd('channels-status', 'Ivy')).connected).toBe(false)
+    await host.close()
+    const [id] = keys.keys()
+    keys.set(id!, 'f'.repeat(64))
+    host = await start()
+    expect(await cmd('channels-status')).toMatchObject({
+      connected: false,
+      locked: true,
+      enrolled: true,
+    })
+    await ipc.call(sync)
+    await cmd('enroll')
+    await ipc.call(sync)
+    expect((await cmd('channels-status')).enrolled).toBe(true)
+    await ipc.call({ ...sync, owner: 'other' })
+    expect(keys.size).toBe(0)
+    await cmd('enroll')
+    await ipc.call({ ...sync, entries: [] })
+    expect((await cmd('channels-status')).enrolled).toBe(false)
+    await ipc.call(sync)
+    await cmd('enroll')
+    expect(await cmd('unenroll')).toMatchObject({ connected: true, enrolled: false })
+    expect(keys.size).toBe(0)
+    await host.close()
+    host = await client.listenRuntime(dir, {}, transport, adapter)
+    await ipc.call(sync)
+    await expect(cmd('enroll')).rejects.toThrow('NO_KEY_STORE')
+    expect(transport).not.toHaveBeenCalled()
+  } finally {
+    await host.close()
+  }
+})
+
+test('OS key stores receive only generated keys through stdin, with no plaintext fallback', () => {
+  const key = 'a'.repeat(64)
+  const run = vi.fn((_file: string, _args: string[], _input?: string) => key + '\n')
+  for (const platform of ['darwin', 'linux']) {
+    const store = client.osVault(platform, run)!
+    store.write('abc', key)
+    expect(run.mock.calls.at(-2)![2]).toContain(key)
+    expect(store.read('abc')).toBe(key)
+    store.remove('abc')
+    expect(run.mock.calls.every(([, args]) => !args.join(' ').includes(key))).toBe(true)
+  }
+  expect(client.osVault('win32', run)).toBeUndefined()
+  run.mockReturnValue('')
+  expect(() => client.osVault('darwin', run)!.write('abc', key)).toThrow('LOCKED')
+})
+
+test('a corrupted account cannot inject another command into a key store', () => {
+  const run = vi.fn()
+  expect(() => client.osVault('darwin', run)!.write('abc\nquit', 'abcd')).toThrow('INVALID_KEY')
+  expect(run).not.toHaveBeenCalled()
+})
+
+test('an enrolled local mailbox can be registered while the remote relay is disconnected', async () => {
+  const { dir, transport, input } = setup()
+  let ready = false
+  const adapter = {
+    open: () => ({ self: 'self', contacts: () => [], channels: [], relayReady: () => ready }),
+    relay: vi.fn(),
+    close: vi.fn(),
+  }
+  const host = await client.listenRuntime(dir, {}, transport, adapter)
+  try {
+    const ipc = client.runtimeClient(dir)
+    const status = () => ipc.call({ op: 'mailbox', action: 'channels-status', name: 'Rio' })
+    expect(await status()).toMatchObject({ providerConfigured: false })
+    const connection = await ipc.call({
+      op: 'channels',
+      scope: 'desktop',
+      owner: 'me',
+      entries: [{ identity, model, cwd: input.cwd, config: {} }],
+    })
+    expect(connection[0]).toMatchObject({ relayReady: false })
+    expect(await status()).toMatchObject({
+      connected: true,
+      relayReady: false,
+      providerConfigured: true,
+    })
+    ready = true
+    expect((await status()).relayReady).toBe(true)
+    expect(transport).not.toHaveBeenCalled()
+  } finally {
+    await host.close()
+  }
+})
+
+test('the device is part of a durable submission even if its display name and text coincide', async () => {
+  const { open, transport, input } = setup()
+  transport.mockResolvedValueOnce(answer('owner only'))
+  const rt = open()
+  try {
+    await rt.submit({ ...input, device: 'first' })
+    expect(() => rt.submit({ ...input, device: 'second' })).toThrow('CONFLICT')
+    expect(transport).toHaveBeenCalledOnce()
+  } finally {
+    await rt.close()
+  }
+})

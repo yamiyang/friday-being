@@ -75,9 +75,13 @@ const faults = [
   ['web', 'found.catch(() => known.delete(origin))', 'found.catch(() => {})'],
   ['web', '!server || !port', '!server'],
   ['client', 'Date.now, { verify })', 'Date.now)'],
-  ['client', '(await options.verify?.(owner!, challenge, signature)) === true', 'true'],
+  ['client', '(await options.verify?.(signer!, challenge, signature)) === true', 'true'],
+  ['social', "contact.access === 'chat' ? undefined", 'false ? undefined'],
+  ['social', "restricted = contact.access === 'delegate'", 'restricted = false'],
+  ['client', 'bodyOwners?.[name] ?? owner', 'owner'],
+  ['online', 'if (!restoring) saved.invalidate', 'if (false) saved.invalidate'],
   ['client', 'guardian: owner', 'guardian: undefined'],
-  ['client', 'const result = lane.then(work)', 'const result = work()'],
+  ['client', 'const result = lane.tail.then(work)', 'const result = work()'],
   ['client', '!guest && ', ''],
   ['client', 'await disconnect?.()', ''],
   [
@@ -91,13 +95,22 @@ try {
   for (const path of ['packages', 'tests', 'vitest.config.ts', 'tsconfig.json', 'package.json'])
     cpSync(path, resolve(cwd, path), { recursive: true })
   symlinkSync(resolve('node_modules'), resolve(cwd, 'node_modules'), 'dir')
-  function run() {
-    const result = spawnSync(resolve('node_modules/.bin/vitest'), ['run', '--no-coverage'], {
-      cwd,
-      encoding: 'utf8',
-      timeout: 60000,
-      env: { PATH: process.env.PATH, HOME: resolve(cwd), NO_COLOR: '1' },
-    })
+  // Always validate the whole baseline. A single failing assertion kills a mutant.
+  // Fall back to the full suite before declaring any survivor.
+  function run(file) {
+    const focus = { index: 'agent', dream: 'background', client: 'connect', online: 'runtime' }
+    const tests = file ? ['tests/unit/' + (focus[file] ?? file) + '.test.ts'] : []
+    if (file === 'social') tests.push('tests/unit/connect.test.ts')
+    const result = spawnSync(
+      resolve('node_modules/.bin/vitest'),
+      ['run', '--no-coverage', '--bail=1', ...tests],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: 60000,
+        env: { PATH: process.env.PATH, HOME: resolve(cwd), NO_COLOR: '1' },
+      },
+    )
     if (result.status === 0) return true
     const log = result.stdout + result.stderr
     assert.equal(result.status, 1, log)
@@ -110,7 +123,7 @@ try {
     const source = readFileSync(path, 'utf8')
     assert(source.includes(from), from)
     writeFileSync(path, source.replace(from, to))
-    assert(!run(), 'Survived in ' + file + ' at ' + from)
+    assert(!run(file) || !run(), 'Survived in ' + file + ' at ' + from)
     writeFileSync(path, source)
   }
   console.log('Targeted mutations rejected', faults.length, '/', faults.length)

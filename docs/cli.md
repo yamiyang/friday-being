@@ -2,6 +2,10 @@
 
 [Friday Being](../README.md) / [Personal host](host.md) / CLI
 
+## Background messaging
+
+`friday-being channels-status` reports the selected mailbox without probing a provider. Use `enroll` and `unenroll` to control [unattended restoration](runtime.md#opt-in-to-unattended-restoration) on this OS account. Use `serve` to bring enrolled mailboxes online without opening Chat.
+
 ## Start a conversation
 
 Use Node.js 22.23.2 and pnpm 11.20.0. From a clean checkout, run the following commands.

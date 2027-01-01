@@ -6,6 +6,7 @@ import { openPersonal, personalBodies, workspaceRestrictions } from './personal.
 import type { BodyAccess, Display } from './index.js'
 import { durableTasks } from './tasks.js'
 import {
+  parseConsent,
   explainFailure,
   localize,
   openAICompatible,
@@ -27,6 +28,9 @@ export interface ConnectOptions
   > {
   /** The contact who owns this Being and lends it Bodies. Only this contact can consent. */
   owner?: string
+  /** Named Body to authenticated signing contact. */
+  bodyOwners?: Record<string, string>
+  relayReady?(): boolean
 }
 export type Connection = Pick<Social, 'uncertain' | 'settle' | 'close'>
 
@@ -259,14 +263,15 @@ function connectBeing(
   const busy = () => own || (!guest && person.balance().pending !== null)
   let social: Social | undefined
   let disconnect: (() => Promise<void>) | undefined
-  async function connect({ owner, ...options }: ConnectOptions): Promise<Connection> {
+  async function connect({ owner, bodyOwners, ...options }: ConnectOptions): Promise<Connection> {
     if (!actor) throw Error('MISSING_PROVIDER')
     if (disconnect) throw Error('CONNECTED')
     // The speaker is not the owner here, so Bodies come from a stricter set of grants.
-    const bodies = lend(
-      async (challenge, signature) =>
-        (await options.verify?.(owner!, challenge, signature)) === true,
-    )
+    const signers = new Map<string, string | undefined>()
+    const bodies = lend(async (challenge, signature) => {
+      const signer = signers.get(parseConsent(challenge).grantId)
+      return (await options.verify?.(signer!, challenge, signature)) === true
+    })
     const bodyLink = person.link(bodies)
     let opened: Social | undefined
     async function close() {
@@ -295,7 +300,14 @@ function connectBeing(
           }),
         body(_, session) {
           const grant = bodyLink.grant(session)
-          return grant && { grant, owner: () => owner }
+          if (!grant) return
+          signers.clear()
+          for (const [name, item] of Object.entries(
+            'grants' in grant ? grant.grants : { local: grant },
+          )) {
+            signers.set(item.id, bodyOwners?.[name] ?? owner)
+          }
+          return { grant, owner: (item) => signers.get(item.id) }
         },
       })
     } catch (error) {
@@ -488,3 +500,5 @@ export { runtimeClient, ensureRuntime } from './ipc.js'
 export const listenRuntime = listener(openRuntime)
 
 export type { ChannelAdapter, ChannelSync } from './online.js'
+
+export { osVault, type Vault } from './vault.js'

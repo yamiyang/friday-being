@@ -1020,3 +1020,15 @@ test('checking a task that asks a question lets the next message answer it', asy
   await tool(social, 'contact.send')({ to: 'bob', text: 'this one' })
   expect(requests[1]!.params.message!.taskId).toBe('t')
 })
+
+test('settlement does not disclose a result to a delegate', async () => {
+  const net = wire()
+  const { social } = await open(net, 'me', [person('bob', { access: 'delegate' })], {
+    respond: async () => ({ status: 'needs_reconciliation', output: '', usage: 1 }),
+  })
+  const bob = net.client('bob', 'me')
+  const id = (await bob.send({ ...say('x'), configuration: { returnImmediately: true } })).task!.id
+  await settle()
+  await social.settle('bob', id, true, 'secret')
+  expect(output(await bob.get(id))).toEqual(['Results are private.'])
+})

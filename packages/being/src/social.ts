@@ -35,6 +35,8 @@ export interface Person {
   channel: string
   /** Set only for the owner of this Being. */
   owner?: true
+  /** Chat only, delegate without receiving results, or receive the result too. */
+  access?: 'chat' | 'delegate' | 'results'
   /** The user accepted that this channel cannot encrypt end to end. */
   plaintext?: true
 }
@@ -167,6 +169,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     }
   }
 
+  const privateReceipt = 'Completed. Results are private.'
   const running = new Set<string>()
   const turns = quota()
   let queue: Promise<unknown> = Promise.resolve()
@@ -176,8 +179,13 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     user: string,
     stop: AbortSignal,
   ) {
-    const session = digest('a2a', principal, task.contextId)
-    const loan = options.body?.(contact, session)
+    const session = digest(
+      'a2a',
+      principal,
+      task.contextId,
+      ...(contact.access ? [contact.access] : []),
+    )
+    const loan = contact.access === 'chat' ? undefined : options.body?.(contact, session)
     if (loan) tasks.touch(principal, task.id)
     let reached: string | undefined
     async function review(action: Action) {
@@ -229,6 +237,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     queue = Promise.all([before, new Promise<void>((resolve) => (release = resolve))])
     const stop = AbortSignal.any([signal, closing.signal])
     let outcome: Outcome
+    let restricted = false
     try {
       await until(before, stop)
       const contact = known(principal)
@@ -236,6 +245,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
         contact && (contact.owner || tasks.started(principal, now() - DAY) <= peerTurnsPerDay)
       if (!allowed) return yield { state: 'TASK_STATE_REJECTED' }
       yield { state: 'TASK_STATE_WORKING' }
+      restricted = contact.access === 'delegate'
       outcome = await converse(contact, run, user, stop)
     } finally {
       turns.leave(principal)
@@ -243,7 +253,12 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     }
     const { status } = outcome
     if (status === 'completed') {
-      yield { artifact: { artifactId: 'reply', parts: [{ text: outcome.output }] } }
+      yield {
+        artifact: {
+          artifactId: 'reply',
+          parts: [{ text: restricted ? privateReceipt : outcome.output }],
+        },
+      }
       yield { state: 'TASK_STATE_COMPLETED' }
     } else if (status === 'needs_reconciliation') {
       tasks.touch(principal, task.id)
@@ -461,7 +476,9 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     },
     uncertain: () => tasks.uncertain().filter(({ task }) => !running.has(task.id)),
     async settle(principal, id, succeeded, result) {
-      const parts = [{ text: result }]
+      const parts = [
+        { text: known(principal)?.access === 'delegate' ? 'Results are private.' : result },
+      ]
       if (!succeeded) await service.publish(principal, id, { state: 'TASK_STATE_FAILED', parts })
       else {
         await service.publish(principal, id, { artifact: { artifactId: 'reply', parts } })
