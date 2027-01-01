@@ -8,6 +8,7 @@ import {
   type BodyGrantSet,
   type Consent,
   type ToolProvider,
+  type ImageAttachment,
 } from '@kinyo/harness'
 import {
   createClient,
@@ -189,6 +190,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     { principal, task }: Execution,
     user: string,
     stop: AbortSignal,
+    attachments?: ImageAttachment[],
   ) {
     const session = digest(
       'a2a',
@@ -223,6 +225,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
         session,
         user,
         event: 'a2a:' + task.id,
+        ...(attachments?.length ? { attachments } : {}),
       },
       {
         grant: loan?.grant,
@@ -235,7 +238,8 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
   }
   async function* execute(run: Execution): AsyncGenerator<Update> {
     const { principal, task, message, signal } = run
-    const user = joined(message.parts)
+    const attachments = message.attachments
+    const user = joined(message.parts) || (attachments?.length ? '[图片]' : '')
     try {
       text(user, 4096)
     } catch {
@@ -257,7 +261,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
       if (!allowed) return yield { state: 'TASK_STATE_REJECTED' }
       yield { state: 'TASK_STATE_WORKING' }
       restricted = contact.access === 'delegate'
-      outcome = await converse(contact, run, user, stop)
+      outcome = await converse(contact, run, user, stop, attachments)
     } finally {
       turns.leave(principal)
       release()
@@ -279,7 +283,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
   }
   const service = createTasks({
     store: tasks,
-    inputModes: ['text/plain'],
+    inputModes: ['text/plain', 'image/png', 'image/jpeg', 'image/webp'],
     now,
     async *executor(run) {
       running.add(run.task.id)
