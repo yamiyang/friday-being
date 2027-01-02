@@ -255,6 +255,16 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
       at,
     }
   }
+  db.exec(`CREATE TABLE IF NOT EXISTS session_seen_v1(
+    space TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(space,session,id)) STRICT;`)
+  function recordOnce(session: string, externalId: string, input: RecordInput): SessionMessage | undefined {
+    const id = text(session)
+    const inserted = db
+      .prepare('INSERT OR IGNORE INTO session_seen_v1(space,session,id) VALUES(?,?,?)')
+      .run(space, id, text(externalId)).changes
+    if (!inserted) return undefined
+    return record(id, input)
+  }
   function interject(session: string, value: string, to?: string) {
     text(value, 4096)
     return record(session, {
@@ -406,6 +416,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
   return {
     ensure,
     record,
+    recordOnce,
     interject,
     pending,
     list,
