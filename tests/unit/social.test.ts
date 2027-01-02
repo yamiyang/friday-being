@@ -1432,3 +1432,31 @@ test('contact.send refuses a new A2A conversation without a title', async () => 
   )
   expect(requests).toEqual([])
 })
+
+
+test('A2A failed and rejected tasks carry explicit error codes without leaking secrets', async () => {
+  const db = new DatabaseSync(':memory:')
+  const net = wire()
+  let outcome: Outcome = { status: 'failed', output: 'STOP', usage: 1 }
+  await open(net, 'me', [person('bob')], { db, respond: async () => outcome })
+  const bob = net.client('bob', 'me')
+  const failed = await bob.send(say('fail'))
+  const done = await awaitTask(db, 'me', 'bob', failed.task!.id, 'TASK_STATE_FAILED')
+  expect(done.status.message?.parts?.[0]).toMatchObject({ text: 'FAILED: STOP' })
+  outcome = { status: 'deferred', reason: 'budget' }
+  const rejected = await bob.send(say('defer'))
+  const deferred = await awaitTask(db, 'me', 'bob', rejected.task!.id, 'TASK_STATE_REJECTED')
+  expect(deferred.status.message?.parts?.[0]).toMatchObject({ text: 'REJECTED: BEING_BUDGET' })
+})
+
+
+test('A2A rejects a contact that disappears before execution with explicit code', async () => {
+  const db = new DatabaseSync(':memory:')
+  const net = wire()
+  let calls = 0
+  const list = [person('bob')]
+  await open(net, 'me', list, { db, contacts: () => (calls++ === 0 ? list : []) })
+  const sent = await net.client('bob', 'me').send(say('gone'))
+  const task = await awaitTask(db, 'me', 'bob', sent.task!.id, 'TASK_STATE_REJECTED')
+  expect(task.status.message?.parts?.[0]).toMatchObject({ text: 'REJECTED: UNKNOWN_CONTACT' })
+})

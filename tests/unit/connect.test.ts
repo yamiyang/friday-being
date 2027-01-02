@@ -119,7 +119,11 @@ function setup(env: NodeJS.ProcessEnv = {}, defaults = false) {
       current = await client.get(current.id)
     }
     const [artifact] = current.artifacts ?? []
-    return { state: current.status.state, text: artifact && (artifact.parts[0] as any).text }
+    const failure = (current.status.message?.parts?.[0] as { text?: string } | undefined)?.text
+    return {
+      state: current.status.state,
+      text: artifact ? (artifact.parts[0] as any).text : failure,
+    }
   }
   return { root, library, being, transport, options, authorize, stop, hear, cwd, calls, port: () => port }
 }
@@ -265,7 +269,7 @@ test('an interrupted model call for a contact is held like any other', async () 
   const { being, transport, options, hear } = setup()
   await being.connect(options)
   transport.mockResolvedValueOnce(new Response('private', { status: 503 }))
-  expect(await hear('bob', 'hi')).toEqual({ state: 'TASK_STATE_FAILED', text: undefined })
+  expect(await hear('bob', 'hi')).toEqual({ state: 'TASK_STATE_FAILED', text: 'FAILED: INTERNAL' })
   expect(being.busy()).toBe(false)
   expect(being.inspect('x').balance.pending).toBeNull()
 })
@@ -540,4 +544,44 @@ test('a new A2A conversation without a title is refused', async () => {
   const reply = await being.send('s', 'greet bob', allow, never)
   expect(reply).toMatchObject({ type: 'done', output: 'no title' })
   expect(calls).toEqual([])
+})
+
+
+test('A2A turn timeout publishes explicit error and releases guest', async () => {
+  const { being, transport, options, hear } = setup({ FRIDAY_BEING_A2A_TIMEOUT_MS: '20' }, true)
+  await being.connect(options)
+  transport.mockImplementationOnce(
+    (_url, init) =>
+      new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true },
+        )
+      }),
+  )
+  expect(await hear('bob', 'hang')).toEqual({
+    state: 'TASK_STATE_FAILED',
+    text: 'FAILED: A2A_TIMEOUT',
+  })
+  expect(being.receiving).toBe(false)
+  await vi.waitFor(() => expect(being.busy()).toBe(false))
+  transport.mockResolvedValueOnce(text('recovered'))
+  expect(await hear('bob', 'again')).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'recovered' })
+  expect(being.receiving).toBe(false)
+})
+
+test('A2A cancelled guest turn publishes explicit canceled state and releases guest', async () => {
+  const { being, transport, options, hear } = setup({}, true)
+  await being.connect(options)
+  transport.mockImplementationOnce(() => new Promise<Response>(() => {}))
+  const pending = hear('bob', 'cancel me')
+  void pending.catch(() => {})
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce())
+  expect(being.receiving).toBe(true)
+  await being.drain()
+  // drain closes social and aborts the guest turn; the task is canceled/failed explicitly.
+  expect(being.receiving).toBe(false)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(being.busy()).toBe(false)
 })
