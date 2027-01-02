@@ -74,7 +74,7 @@ function setup(options: {
     if (path === '/pending' && method === 'GET') {
       if (pendingFailures > 0) {
         pendingFailures--
-        return new Response('busy', { status: 500 })
+        return new Response('busy', { status: 503 })
       }
       return Response.json(bridge.pending())
     }
@@ -171,10 +171,6 @@ test('poll discovers without waking; subconscious schedules nextCheckAt; due tur
   }
   const session = 'group:' + group.id
   bridge.receive(group.id, { senderId: 'bob', senderName: 'Bob', senderKind: 'human', text: '大家好' })
-  const pollRequests = requests.length
-  await rt.groupPoll()
-  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
-  expect(requests.length).toBe(pollRequests)
   models.push(
     focusReply([slice(session, 'focus summary', { pollAfterMs: 30000 })], ['global note']),
   )
@@ -275,7 +271,7 @@ test('poll discovers without waking; subconscious schedules nextCheckAt; due tur
 })
 
 test('@Being urgent poll wakes immediately without subconscious and lifecycle poll/tick do not duplicate', async () => {
-  const auto = setup({ env: { FRIDAY_BEING_GROUP_POLL_MS: '10' } })
+  const auto = setup({ env: { FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '10' } })
   await auto.seed()
   const session = 'group:' + auto.group.id
   auto.bridge.receive(auto.group.id, { senderId: 'bob', text: '@Rio urgent', mentions: ['Rio'] })
@@ -562,6 +558,10 @@ test('lifecycle recovers from pending failures and database locks without losing
   failing.bridge.receive(failing.group.id, { senderId: 'bob', text: 'after failure' })
   await failing.rt.groupPoll()
   expect(failing.rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  expect(failing.rt.lifecycleStatus('Rio').events.find((event) => event.type === 'pending.error')?.data).toMatchObject({ failures: 1 })
+  await failing.rt.lifecycleTick()
+  expect(failing.rt.lifecycleStatus('Rio').events.find((event) => event.type === 'wake.backoff')).toBeDefined()
+  failing.advance(2000)
   failing.models.push(focusReply([slice(session, 'recovered')]))
   await failing.rt.lifecycleTick()
   failing.advance(120000)
@@ -589,6 +589,7 @@ test('lifecycle recovers from pending failures and database locks without losing
   }
   expect(locked.rt.recent('Rio').filter((entry) => entry.session === lockedSession)).toEqual([])
   expect(locked.bridge.pending()).toHaveLength(1)
+  locked.advance(2000)
   locked.models.push(focusReply([slice(lockedSession, 'unlocked')]))
   await locked.rt.lifecycleTick()
   locked.advance(120000)
@@ -693,7 +694,7 @@ class ChatFake {
   }
 }
 
-function setupMulti(options: { extraMembers?: { id: string; role: 'participant' | 'observer' }[]; failingBeing?: string } = {}) {
+function setupMulti(options: { extraMembers?: { id: string; role: 'participant' | 'observer' }[]; failingBeing?: string; hangingBeing?: string; timeoutMs?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'multi-rt-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const fake = new ChatFake()
@@ -707,6 +708,7 @@ function setupMulti(options: { extraMembers?: { id: string; role: 'participant' 
   ])
   const models: (Response | Promise<Response>)[] = []
   const requests: string[] = []
+  const pendingCalls: Record<string, number> = {}
   const transport = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const textUrl = String(url)
     if (!textUrl.startsWith(base)) {
@@ -725,6 +727,8 @@ function setupMulti(options: { extraMembers?: { id: string; role: 'participant' 
     const method = init?.method ?? 'GET'
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
     if (path === '/pending' && method === 'GET') {
+      pendingCalls[being!] = (pendingCalls[being!] ?? 0) + 1
+      if (options.hangingBeing === being) return new Promise<Response>(() => {})
       if (options.failingBeing === being) return new Response('failed', { status: 500 })
       return Response.json(fake.pending(being!))
     }
@@ -745,7 +749,7 @@ function setupMulti(options: { extraMembers?: { id: string; role: 'participant' 
     FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 'secret',
     FRIDAY_BEING_GROUP_BRIDGE_BEINGS: '*',
     FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '60000',
-    FRIDAY_BEING_GROUP_POLL_MS: '60000',
+    FRIDAY_BEING_GROUP_BRIDGE_TIMEOUT_MS: options.timeoutMs ?? '100',
   }
   let now = 1_000_000
   const rt = client.openRuntime(
@@ -774,6 +778,7 @@ function setupMulti(options: { extraMembers?: { id: string; role: 'participant' 
     fake,
     models,
     requests,
+    pendingCalls,
     rt,
     seedBeing,
     advance: (ms: number) => {
@@ -788,8 +793,6 @@ test('multiple local Beings get their own pending, focus slice and reply choice'
   await seedBeing('Nova')
   await seedBeing('Third')
   fake.receive('g1', { senderId: 'bob', text: '大家好' })
-  await rt.groupPoll()
-  expect(rt.recent('Rio').filter((row) => row.session === 'group:g1')).toEqual([])
   models.push(
     focusReply([slice('group:g1', 'rio focus')], ['rio global']),
     focusReply([slice('group:g1', 'nova focus')], ['nova global']),
@@ -938,11 +941,10 @@ test('one Being bridge failure does not block other Beings', async () => {
   await seedBeing('Frija 高手')
   await seedBeing('Rio')
   fake.receive('g1', { senderId: 'bob', text: '大家好' })
-  await rt.groupPoll()
-  expect(rt.lifecycleStatus('Frija 高手').events.find((event) => event.type === 'pending.error')).toBeDefined()
-  expect(fake.headers.has('Rio')).toBe(true)
   models.push(focusReply([slice('group:g1', 'rio focus')]))
   await rt.lifecycleTick()
+  expect(rt.lifecycleStatus('Frija 高手').events.find((event) => event.type === 'pending.error')).toBeDefined()
+  expect(fake.headers.has('Rio')).toBe(true)
   expect(rt.lifecycleStatus('Frija 高手').events.filter((event) => event.type === 'pending.error').length).toBeGreaterThanOrEqual(1)
   advance(120000)
   models.push(answer('Rio still works'))
@@ -1160,4 +1162,48 @@ test('wake errors from malformed stale pending are traced per Being and do not a
   expect(rt.lifecycleStatus('Rio').events.filter((event) => event.type === 'wake.error' && (event.data as { urgent?: boolean }).urgent === true).length).toBeGreaterThanOrEqual(2)
   expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
   expect(bridge.pending()).toHaveLength(1)
+})
+
+
+test('hanging bridge times out per Being, polls once per Being and releases lifecycleRunning', async () => {
+  const { fake, models, pendingCalls, rt, seedBeing, advance } = setupMulti({
+    extraMembers: [{ id: 'Frija 高手', role: 'participant' }],
+    hangingBeing: 'Frija 高手',
+    timeoutMs: '20',
+  })
+  await seedBeing('Frija 高手')
+  await seedBeing('Rio')
+  fake.receive('g1', { senderId: 'bob', text: '电影会 timeout' })
+  models.push(focusReply([slice('group:g1', 'rio timeout focus')]))
+  const started = Date.now()
+  await rt.lifecycleTick()
+  expect(Date.now() - started).toBeLessThan(1000)
+  expect(pendingCalls['Frija 高手']).toBe(1)
+  expect(pendingCalls['Rio']).toBe(1)
+  expect(rt.lifecycleStatus('Frija 高手').events.find((event) => event.type === 'pending.error')?.data).toMatchObject({
+    failures: 1,
+  })
+  expect(rt.lifecycleStatus('Frija 高手').events.find((event) => event.type === 'pending.error')?.data).toMatchObject({
+    error: expect.stringContaining('UNAVAILABLE'),
+  })
+  expect(rt.lifecycleStatus('Rio').events.some((event) => event.type === 'subconscious.end')).toBe(true)
+  await rt.lifecycleTick()
+  expect(pendingCalls['Frija 高手']).toBe(1)
+  expect(rt.lifecycleStatus('Frija 高手').events.find((event) => event.type === 'wake.backoff')).toBeDefined()
+  expect(pendingCalls['Rio']).toBe(2)
+  advance(120000)
+  models.push(answer('Rio after timeout'))
+  await rt.lifecycleTick()
+  expect(pendingCalls['Frija 高手']).toBe(2)
+  const rows = await vi.waitFor(() => {
+    const found = rt.recent('Rio').filter((entry) => entry.session === 'group:g1')
+    expect(found.length).toBe(1)
+    return found
+  })
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session: 'group:g1', id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'Rio after timeout',
+    }),
+  )
 })

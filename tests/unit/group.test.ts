@@ -248,6 +248,34 @@ test('groupToolsFromEnv requires url, token, transport and optional being scope'
       sessions,
     ),
   ).toBeDefined()
+  expect(
+    groupToolsFromEnv(
+      {
+        FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x',
+        FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't',
+        FRIDAY_BEING_GROUP_BRIDGE_TIMEOUT_MS: '50',
+      },
+      being,
+      transport,
+      sessions,
+    ),
+  ).toBeDefined()
+})
+
+test('httpGroupBridge times out hanging requests', async () => {
+  let signal: AbortSignal | undefined
+  const bridge = httpGroupBridge({
+    baseURL: 'http://x',
+    token: 'secret',
+    timeoutMs: 20,
+    transport: async (_url, init) => {
+      signal = init.signal
+      return new Promise(() => {})
+    },
+  })
+  await expect(bridge.pending()).rejects.toThrow('UNAVAILABLE')
+  expect(signal).toBeInstanceOf(AbortSignal)
+  expect(signal!.aborted).toBe(true)
 })
 
 test('groupBeings resolves * and comma lists', () => {

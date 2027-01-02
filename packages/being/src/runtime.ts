@@ -25,7 +25,6 @@ import {
   groupPlugin,
   httpGroupBridge,
   type GroupBridge,
-  type GroupPending,
   type GroupTransport,
 } from './group.js'
 import { createWake, openFocus, type PendingItem } from './focus.js'
@@ -193,8 +192,8 @@ export function runtimeFactory(library: typeof openLibrary) {
     const groupUrl = env.FRIDAY_BEING_GROUP_BRIDGE_URL
     const groupToken = env.FRIDAY_BEING_GROUP_BRIDGE_TOKEN
     const groupBridges = new Map<string, GroupBridge>()
+    const backoffs = new Map<string, { until: number; failures: number }>()
     const sessionIdOf = (group: string) => 'group:' + group
-    const discovered = new Map<string, GroupPending[]>()
     // Async reviews can outlive their turn. Attribute requests to the originating
     // turn even if a new submission has since occupied this individual's lane.
     const origin = new AsyncLocalStorage<string>()
@@ -334,15 +333,16 @@ export function runtimeFactory(library: typeof openLibrary) {
         token: groupToken!,
         transport: groupTransport,
         being: name,
+        ...(env.FRIDAY_BEING_GROUP_BRIDGE_TIMEOUT_MS === undefined
+          ? {}
+          : { timeoutMs: Number(env.FRIDAY_BEING_GROUP_BRIDGE_TIMEOUT_MS) }),
       })
       groupBridges.set(name, bridge)
       return bridge
     }
     const lifecycleFocus = new Map<string, ReturnType<typeof openFocus>>()
     const lifecycleQueues = new Map<string, ReturnType<typeof createTurnQueue>>()
-    const waking = new Set<string>()
     let lifecycleRunning: Promise<void> | undefined
-    let pollRunning: Promise<unknown> | undefined
     let closing = false
     function trigger(name: string, session: string): boolean {
       const prior = last.get(name)
@@ -565,16 +565,6 @@ export function runtimeFactory(library: typeof openLibrary) {
     }
     async function wakeBeing(identity: Identity, items: PendingItem[]) {
       const name = identity.name
-      if (waking.has(name)) return
-      waking.add(name)
-      try {
-        await wakeBeingOnce(identity, items)
-      } finally {
-        waking.delete(name)
-      }
-    }
-    async function wakeBeingOnce(identity: Identity, items: PendingItem[]) {
-      const name = identity.name
       recoverPending(name, identity)
       const bridge = groupBridgeFor(name)!
       const context = lifecycleContext(name, identity)
@@ -656,15 +646,19 @@ export function runtimeFactory(library: typeof openLibrary) {
         const plans: { identity: Identity; items: PendingItem[] }[] = []
         for (const identity of identities) {
           const name = identity.name
+          const backoff = backoffs.get(name)
+          if (backoff && backoff.until > clock()) {
+            trace(name, 'wake.backoff', { until: backoff.until, failures: backoff.failures })
+            continue
+          }
           try {
             const bridge = groupBridgeFor(name)!
-            const queued = discovered.get(name)
-            const entries = queued ?? (await bridge.pending())
+            const entries = await bridge.pending()
             if (active.has(name) || channels.receiving(name)) {
               trace(name, 'wake.busy', { reason: 'active', sessions: entries.map((entry) => sessionIdOf(entry.group.id)) })
               continue
             }
-            if (queued) discovered.delete(name)
+            backoffs.delete(name)
             const plugin = groupPlugin(bridge, {
               being: { id: name, name },
               sessions: store.sessions(name),
@@ -672,7 +666,10 @@ export function runtimeFactory(library: typeof openLibrary) {
             const items = plugin.syncPending(entries)
             if (items.length) plans.push({ identity, items })
           } catch (error) {
-            trace(name, 'pending.error', { error: String(error) })
+            const failures = (backoff?.failures ?? 0) + 1
+            const until = clock() + Math.min(30000, 1000 * 2 ** (failures - 1))
+            backoffs.set(name, { until, failures })
+            trace(name, 'pending.error', { error: String(error), failures, retryAt: until })
           }
         }
         const urgent = (item: PendingItem) => item.urgent === true || item.priority === 'urgent'
@@ -707,54 +704,9 @@ export function runtimeFactory(library: typeof openLibrary) {
         })
       return lifecycleRunning
     }
-    async function runGroupPoll() {
-      if (!groupUrl || !groupToken || closing) return
-      const store = library(home, env)
-      try {
-        const identities = groupBeings(env, store.list())
-        for (const identity of identities) {
-          const name = identity.name
-          try {
-            const bridge = groupBridgeFor(name)!
-            const entries = await bridge.pending()
-            const normalEntries = entries.filter((entry) => !entry.mentionsSelf)
-            if (normalEntries.length) discovered.set(name, normalEntries)
-            else discovered.delete(name)
-            const urgentEntries = entries.filter((entry) => entry.mentionsSelf)
-            if (!urgentEntries.length) continue
-            if (active.has(name) || channels.receiving(name)) {
-              trace(name, 'wake.busy', { reason: 'active', sessions: urgentEntries.map((entry) => sessionIdOf(entry.group.id)) })
-              continue
-            }
-            const plugin = groupPlugin(bridge, {
-              being: { id: name, name },
-              sessions: store.sessions(name),
-            })
-            try {
-              await wakeBeing(identity, plugin.syncPending(urgentEntries))
-            } catch (error) {
-              trace(name, 'wake.error', { error: String(error), urgent: true })
-            }
-          } catch (error) {
-            trace(name, 'pending.error', { error: String(error) })
-          }
-        }
-      } finally {
-        store.close()
-      }
-    }
     function groupPoll() {
-      if (pollRunning) return pollRunning
-      pollRunning = runGroupPoll()
-        .catch(Boolean)
-        .finally(() => {
-          pollRunning = undefined
-        })
-      return pollRunning
+      return lifecycleTick()
     }
-    const pollTimer = setInterval(() => {
-      void groupPoll()
-    }, Number(env.FRIDAY_BEING_GROUP_POLL_MS ?? 1000))
     const lifecycleTimer = setInterval(() => {
       void lifecycleTick()
     }, Number(env.FRIDAY_BEING_LIFECYCLE_INTERVAL_MS ?? 1000))
@@ -883,14 +835,12 @@ export function runtimeFactory(library: typeof openLibrary) {
       },
       async close() {
         closing = true
-        clearInterval(pollTimer)
         clearInterval(lifecycleTimer)
         for (const timer of wakers.values()) clearTimeout(timer)
         wakers.clear()
         for (const entry of active.values()) entry.stop.abort()
         await Promise.all([...active.values()].map((entry) => entry.done))
         await lifecycleRunning
-        await pollRunning
         lifecycleDb.close()
         await channels.close()
         for (const current of residents.values()) retire(current)
