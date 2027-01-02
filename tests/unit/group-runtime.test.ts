@@ -1355,13 +1355,22 @@ test('owner runtime injects high-priority memo policy/active summary and execute
   const row = rt.recent('Rio').find((entry) => entry.id === 'owner-memo')!
   expect(rt.read({ name: 'Rio', session: 'desk', id: 'owner-memo' }, 0)?.reply).toMatchObject({ type: 'done', output: 'memo done' })
   expect(row.state).toBe('done')
-  const firstBodies = requests.join('\n')
-  expect(firstBodies).toContain('MEMO POLICY (HIGH PRIORITY')
-  expect(firstBodies).toContain('已有任务')
-  expect(firstBodies).toContain('memo:memo.policy')
-  const policyAt = firstBodies.indexOf('memo:memo.policy')
-  const directoryAt = firstBodies.indexOf('directory')
-  expect(directoryAt).toBeGreaterThan(policyAt)
+  const ownerBody = requests
+    .map((body) => JSON.parse(body))
+    .find((body) => JSON.stringify(body.messages).includes('帮我记一下'))!
+  const ownerSystem = ownerBody.messages.find((message: any) => message.role === 'system')
+  expect(ownerBody.messages[0].role).toBe('system')
+  expect(ownerSystem.content).toContain('MEMO POLICY (HIGH PRIORITY')
+  expect(ownerSystem.content).toContain('RAM')
+  expect(ownerSystem.content).toContain('硬盘')
+  expect(ownerSystem.content).toContain('已有任务')
+  const ownerNonSystem = JSON.stringify(ownerBody.messages.filter((message: any) => message.role !== 'system'))
+  expect(ownerNonSystem).not.toContain('MEMO POLICY (HIGH PRIORITY')
+  expect(ownerNonSystem).not.toContain('已有任务')
+  const ownerRaw = JSON.stringify(ownerBody)
+  expect(ownerRaw.indexOf('MEMO POLICY (HIGH PRIORITY')).toBeLessThan(ownerRaw.indexOf('directory'))
+  for (const line of String(ownerSystem.content).split('\n').filter((item: string) => item.startsWith('memo:')))
+    expect([...line].length).toBeLessThanOrEqual(200)
   expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'memo.add')?.data).toMatchObject({
     title: '新任务',
     being: 'Rio',
@@ -1421,10 +1430,20 @@ test('group focus injects active memos and group turn uses the same Being memo t
     type: 'done',
     output: 'ok group',
   })
-  const bodies = requests.join('\n')
-  expect(bodies).toContain('MEMO POLICY (HIGH PRIORITY')
-  expect(bodies).toContain('群任务')
-  expect(bodies).toContain('全局任务')
+  const groupBody = requests
+    .map((body) => JSON.parse(body))
+    .find((body) => JSON.stringify(body.messages).includes('New group messages in session'))!
+  const groupSystem = groupBody.messages.find((message: any) => message.role === 'system')
+  expect(groupBody.messages[0].role).toBe('system')
+  expect(groupSystem.content).toContain('MEMO POLICY (HIGH PRIORITY')
+  expect(groupSystem.content).toContain('群任务')
+  expect(groupSystem.content).toContain('全局任务')
+  const groupNonSystem = JSON.stringify(groupBody.messages.filter((message: any) => message.role !== 'system'))
+  expect(groupNonSystem).not.toContain('MEMO POLICY (HIGH PRIORITY')
+  expect(groupNonSystem).not.toContain('memo:memo.policy')
+  expect(groupNonSystem).not.toContain('memo:memo.active')
+  const groupRaw = JSON.stringify(groupBody)
+  expect(groupRaw.indexOf('MEMO POLICY (HIGH PRIORITY')).toBeLessThan(groupRaw.indexOf('directory'))
   const lib2 = client.openLibrary(dir, {}, dir)
   expect(lib2.memo.list('Rio').find((memo) => memo.title === '群回复任务')).toMatchObject({
     session_id: session,

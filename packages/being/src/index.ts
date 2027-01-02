@@ -386,13 +386,21 @@ export function openBeing(
                     name: 'memo',
                     version: '1',
                     provide() {
-                      const active = memo.active(scope.id, 12).map(memoLine)
+                      const active = memo.active(scope.id, 12).map((item) => memoLine(item))
                       return [
-                        { id: 'memo.policy', content: MEMO_POLICY, required: true },
+                        {
+                          id: 'memo.policy',
+                          content: MEMO_POLICY,
+                          required: true,
+                          trust: 'instruction' as const,
+                          priority: 1000,
+                        },
                         {
                           id: 'memo.active',
                           content: active.length ? active.join('\n') : 'No active memos.',
                           required: true,
+                          trust: 'instruction' as const,
+                          priority: 900,
                         },
                       ]
                     },
@@ -570,6 +578,7 @@ export function openBeing(
       provider,
       archive: window ? history.archive(window, windows.archive(window), contact) : undefined,
       plugins: [plugin],
+      instructionProviders: ['memo'],
       toolProviders: access?.tools,
       grants,
       bodyAccess: grant,
