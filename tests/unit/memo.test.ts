@@ -91,6 +91,9 @@ test('memo store persists CRUD, filters, sorting and isolates Beings', () => {
 
   // Invalid fields
   expect(() => store.add('Rio', { title: '' })).toThrow('INVALID_ARGUMENTS')
+  expect(() => store.add('Rio', { title: undefined as any })).toThrow('INVALID_ARGUMENTS')
+  expect(() => store.list('Rio', { tag: 't'.repeat(33) })).toThrow('INVALID_ARGUMENTS')
+  expect(() => store.search('Rio', 'q'.repeat(101))).toThrow('INVALID_ARGUMENTS')
   expect(() => store.add('Rio', { title: 'x'.repeat(201) })).toThrow('INVALID_ARGUMENTS')
   expect(() => store.add('Rio', { title: 'x', notes: 'n'.repeat(4001) })).toThrow('INVALID_ARGUMENTS')
   expect(() => store.add('Rio', { title: 'x', status: 'bad' as any })).toThrow('INVALID_ARGUMENTS')
@@ -225,4 +228,61 @@ test('memo tools cover CRUD, validation, trace and Being isolation without appro
   expect(fields(provider, 'memo.add')).toHaveLength(8)
   expect(fields(provider, 'memo.update')).toHaveLength(9)
   expect(MEMO_POLICY).toContain('memo.add')
+})
+
+
+test('memo content limit is 200 Unicode code points across title and notes', () => {
+  const { store } = setup()
+  const emoji = '😀'.repeat(100)
+  const chinese = '中'.repeat(100)
+  const exact = store.add('Rio', { title: emoji, notes: chinese })
+  expect([...exact.title].length).toBe(100)
+  expect([...exact.notes].length).toBe(100)
+  expect([...exact.title].length + [...exact.notes].length).toBe(200)
+  const titleOnly = store.add('Rio', { title: '😀'.repeat(200) })
+  expect([...titleOnly.title].length).toBe(200)
+  expect(() => store.add('Rio', { title: emoji, notes: chinese + 'x' })).toThrow('INVALID_ARGUMENTS')
+  expect(() => store.add('Rio', { title: '😀'.repeat(201) })).toThrow('INVALID_ARGUMENTS')
+  expect(() => store.add('Rio', { title: '中'.repeat(201) })).toThrow('INVALID_ARGUMENTS')
+  expect(() => store.add('Rio', { title: 'x', notes: '中'.repeat(200) })).toThrow('INVALID_ARGUMENTS')
+  // Rejected writes do not persist.
+  expect(store.list('Rio', { status: 'all' })).toHaveLength(2)
+  // Update validates the combined final title + notes and leaves the stored memo unchanged.
+  expect(() => store.update('Rio', exact.id, { notes: chinese + 'y' })).toThrow('INVALID_ARGUMENTS')
+  expect(() => store.update('Rio', exact.id, { title: emoji + 'z' })).toThrow('INVALID_ARGUMENTS')
+  expect(store.get('Rio', exact.id)).toMatchObject({ title: emoji, notes: chinese })
+  const updated = store.update('Rio', exact.id, { notes: '中'.repeat(100) })
+  expect([...updated.notes].length).toBe(100)
+  const cleared = store.update('Rio', exact.id, { notes: '' })
+  expect(cleared.notes).toBe('')
+  // Active summary line is clipped to at most 200 code points even with due/session prefixes.
+  const long = memoLine({
+    ...exact,
+    title: '中'.repeat(200),
+    due: '2027-01-02',
+    session_id: 'session-long',
+    tags: ['pinned'],
+  })
+  expect([...long].length).toBeLessThanOrEqual(200)
+  expect(long.endsWith('…')).toBe(true)
+  const short = memoLine(exact)
+  expect([...short].length).toBeLessThanOrEqual(200)
+})
+
+test('memo tools reject title+notes over 200 code points on add and update', async () => {
+  const { store } = setup()
+  const provider = memoTools(store, 'Rio')
+  const call = async (name: string, args: Record<string, string>) =>
+    JSON.parse(String(await provider.tools.find((tool) => tool.name === name)!.execute(args as any, ctx)))
+  const added = await call('memo.add', {
+    title: '😀'.repeat(100), notes: '中'.repeat(100), status: '', priority: '', due: '', tags: '', links: '', session_id: '',
+  })
+  expect([...added.title].length + [...added.notes].length).toBe(200)
+  await expect(call('memo.add', {
+    title: '😀'.repeat(100), notes: '中'.repeat(101), status: '', priority: '', due: '', tags: '', links: '', session_id: '',
+  })).rejects.toThrow('INVALID_ARGUMENTS')
+  await expect(call('memo.update', {
+    id: added.id, title: '', notes: '中'.repeat(101), status: '', priority: '', due: '', tags: '', links: '', session_id: '',
+  })).rejects.toThrow('INVALID_ARGUMENTS')
+  expect(store.get('Rio', added.id)).toMatchObject({ title: '😀'.repeat(100), notes: '中'.repeat(100) })
 })

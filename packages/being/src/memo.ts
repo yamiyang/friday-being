@@ -49,18 +49,31 @@ const DUE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\
 
 export const MEMO_POLICY = [
   'MEMO POLICY (HIGH PRIORITY — apply on every turn):',
-  '1. Whenever the owner or a contact gives you a task, a long-running task, a commitment, or you are about to be interrupted, FIRST record it with memo.add (title + key notes, priority, due, session_id; tags can include pinned).',
-  '2. When resuming, after a wake, or when unsure what is pending, call memo.list or memo.search BEFORE starting; do not rely on memory alone.',
-  '3. Update progress with memo.update/memo.done; archive or remove cancelled items with memo.archive/memo.remove; restore with memo.restore.',
+  '0. Think in hardware terms: memo = 手头事情的最高频工作内存（RAM）— the high-frequency working memory for the tasks on your plate; memory = 长期事实/偏好的硬盘（storage）— slow, durable long-term storage. Do not use memory as scratch space, and do not write every task update or progress into memory.',
+  '1. Whenever the owner or a contact gives you a task, a long-running task, a commitment, or you are about to be interrupted, FIRST record it with memo.add (title + key notes, priority, due, session_id; tags can include pinned). Memo is alive and changes often: add/list/update/done frequently.',
+  '2. Before deciding what to do, especially when resuming, after a wake, or when unsure what is pending, call memo.list or memo.search BEFORE starting; do not rely on memory alone.',
+  '3. Update progress with memo.update/memo.done; archive or remove cancelled items with memo.archive/memo.remove; restore with memo.restore. Mark done when finished.',
   '4. Never duplicate an active memo for the same task; memo tools are free of owner approval and operate only on this Being\'s own memos.',
-  '5. Memos are short-lived working commitments, not durable memories: do not copy them into memory.remember.',
+  '5. Memos are short-lived working commitments, not durable memories: do not copy them into memory.remember. Memory is the slow hard drive for long-term facts and preferences; memo is the fast RAM for current work.',
 ].join('\n')
 
 function textValue(value: string | undefined, max: number, required = false) {
   const raw = (value ?? '').trim()
   if (required && !raw) throw new ToolFailure('INVALID_ARGUMENTS')
-  if (raw.length > max) throw new ToolFailure('INVALID_ARGUMENTS')
+  if ([...raw].length > max) throw new ToolFailure('INVALID_ARGUMENTS')
   return raw
+}
+const MAX_MEMO_CHARS = 200
+function countChars(value: string) {
+  return [...value].length
+}
+function memoText(title: string | undefined, notes: string | undefined, required: boolean) {
+  const cleanedTitle = (title ?? '').trim()
+  const cleanedNotes = (notes ?? '').trim()
+  if (required && !cleanedTitle) throw new ToolFailure('INVALID_ARGUMENTS')
+  if (countChars(cleanedTitle) + countChars(cleanedNotes) > MAX_MEMO_CHARS)
+    throw new ToolFailure('INVALID_ARGUMENTS')
+  return { title: cleanedTitle, notes: cleanedNotes }
 }
 function validateStatus(value: MemoStatus | undefined): MemoStatus {
   const status = value ?? 'todo'
@@ -112,11 +125,13 @@ function rowMemo(row: Record<string, unknown>): Memo {
     completed_at: row.completed_at === null ? null : Number(row.completed_at),
   }
 }
-export function memoLine(memo: Memo) {
+export function memoLine(memo: Memo, max = MAX_MEMO_CHARS) {
   const pinned = memo.tags.includes('pinned') ? ' pinned' : ''
   const due = memo.due ? ` due:${memo.due}` : ''
   const session = memo.session_id ? ` session:${memo.session_id}` : ''
-  return `memo:${memo.id} [${memo.status} p${memo.priority}${pinned}] ${memo.title}${due}${session}`
+  const line = `memo:${memo.id} [${memo.status} p${memo.priority}${pinned}] ${memo.title}${due}${session}`
+  const chars = [...line]
+  return chars.length <= max ? line : chars.slice(0, Math.max(0, max - 1)).join('') + '…'
 }
 
 export function openMemoStore(file: string, now: () => number = Date.now) {
@@ -178,8 +193,7 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     return found.slice(0, limit)
   }
   function add(being: string, input: MemoInput): Memo {
-    const title = textValue(input.title, 200, true)
-    const notes = textValue(input.notes, 4000)
+    const { title, notes } = memoText(input.title, input.notes, true)
     const status = validateStatus(input.status)
     const priority = validatePriority(input.priority)
     const due = validateDue(input.due)
@@ -210,8 +224,11 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
   }
   function update(being: string, id: string, patch: MemoPatch): Memo {
     const current = mustGet(being, id)
-    const title = patch.title === undefined ? current.title : textValue(patch.title, 200, true)
-    const notes = patch.notes === undefined ? current.notes : textValue(patch.notes, 4000)
+    const { title, notes } = memoText(
+      patch.title === undefined ? current.title : patch.title,
+      patch.notes === undefined ? current.notes : patch.notes,
+      true,
+    )
     const status = patch.status === undefined ? current.status : validateStatus(patch.status)
     const priority = patch.priority === undefined ? current.priority : validatePriority(patch.priority)
     const due = patch.due === undefined ? current.due : validateDue(patch.due)
@@ -323,8 +340,6 @@ export function memoTools(
         write: false,
         approval: false,
         execute(args, context) {
-          const title = textValue(args.title, 200, true)
-          const notes = textValue(args.notes, 4000)
           const status = parseStatusArg(args.status!) ?? 'todo'
           const priority = parsePriorityArg(args.priority!) ?? 3
           const due = validateDue(args.due!)
@@ -333,8 +348,8 @@ export function memoTools(
           const explicit = textValue(args.session_id, 200)
           const sessionId = explicit || context.scope.session
           const memo = store.add(being, {
-            title,
-            notes,
+            title: args.title!,
+            notes: args.notes!,
             status,
             priority,
             due,
@@ -388,8 +403,8 @@ export function memoTools(
         execute(args) {
           const id = textValue(args.id, 200, true)
           const patch: MemoPatch = {}
-          if (args.title!.trim()) patch.title = textValue(args.title, 200, true)
-          if (args.notes!.trim()) patch.notes = textValue(args.notes, 4000)
+          if (args.title!.trim()) patch.title = args.title!
+          if (args.notes!.trim()) patch.notes = args.notes!
           if (args.status!.trim()) patch.status = parseStatusArg(args.status!)
           if (args.priority!.trim()) patch.priority = parsePriorityArg(args.priority!)
           if (args.due!.trim()) patch.due = args.due!.trim() === 'clear' ? null : validateDue(args.due!)
