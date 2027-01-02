@@ -802,7 +802,10 @@ test('messages in one session share a context and separate sessions do not', asy
 
 // A scripted remote agent. Each entry is the list of results for one request.
 function remote(...replies: (object[] | 'hang')[]) {
-  const requests: { method: string; params: { message?: { taskId?: string } } }[] = []
+  const requests: {
+    method: string
+    params: { message?: { taskId?: string; metadata?: Record<string, unknown> } }
+  }[] = []
   const channel: Channel = {
     name: 'wire',
     endToEnd: true,
@@ -1210,9 +1213,10 @@ test('A2A contexts register sessions in the Being index with separate history pe
     channels: [net.channel('bob')],
     tasks: durableTasks(db, space, Date.now),
     now: Date.now,
-    session: (contact, principal, contextId) => {
+    session: (contact, principal, contextId, title) => {
       const session = being.sessions.a2a(principal, contextId, contact.access)
       being.sessions.ensure(session, conversationMeta('Bob', contact))
+      if (title) being.sessions.rename(session, title)
       return session
     },
     respond: (turn, access, signal) => being.send(turn, model.provider, signal, access),
@@ -1221,18 +1225,28 @@ test('A2A contexts register sessions in the Being index with separate history pe
   })
   try {
     const alice = net.client('alice', 'bob')
-    const send = (messageId: string, contextId: string, text: string) =>
+    const send = (
+      messageId: string,
+      contextId: string,
+      text: string,
+      metadata?: Record<string, unknown>,
+    ) =>
       alice.send({
         message: {
           messageId,
           role: 'ROLE_USER',
           contextId,
           parts: [{ text }],
+          ...(metadata ? { metadata } : {}),
         },
       })
-    expect((await send('m1', 'ctx-a', 'hello a')).task!.status.state).toBe('TASK_STATE_COMPLETED')
+    expect(
+      (await send('m1', 'ctx-a', 'hello a', { sessionTitle: 'Project A' })).task!.status.state,
+    ).toBe('TASK_STATE_COMPLETED')
     expect((await send('m2', 'ctx-a', 'again a')).task!.status.state).toBe('TASK_STATE_COMPLETED')
-    expect((await send('m3', 'ctx-b', 'hello b')).task!.status.state).toBe('TASK_STATE_COMPLETED')
+    expect(
+      (await send('m3', 'ctx-b', 'hello b', { sessionTitle: 'Project B' })).task!.status.state,
+    ).toBe('TASK_STATE_COMPLETED')
     model.verify()
     const sessionA = being.sessions.a2a('alice', 'ctx-a')
     const sessionB = being.sessions.a2a('alice', 'ctx-b')
@@ -1240,9 +1254,12 @@ test('A2A contexts register sessions in the Being index with separate history pe
     expect(being.sessions.list().map((item) => item.id).sort()).toEqual(
       [sessionA, sessionB].sort(),
     )
-    expect(being.sessions.list().every((item) => item.kind === 'a2a' && item.title === 'ALICE')).toBe(
-      true,
-    )
+    expect(being.sessions.list().map((item) => [item.kind, item.title]).sort()).toEqual([
+      ['a2a', 'Project A'],
+      ['a2a', 'Project B'],
+    ])
+    expect(being.sessions.rename(sessionA, 'Renamed A').title).toBe('Renamed A')
+    expect(being.sessions.list().find((item) => item.id === sessionA)!.title).toBe('Renamed A')
     expect(being.sessions.read(sessionA).map((message) => message.text)).toEqual([
       'hello a',
       'first reply',
@@ -1266,4 +1283,27 @@ test('A2A contexts register sessions in the Being index with separate history pe
     await social.close()
     db.close()
   }
+})
+
+
+test('contact.send carries the local session title in A2A metadata', async () => {
+  const completed = [
+    {
+      task: {
+        id: 't',
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: 'a', parts: [{ text: 'ok' }] }],
+      },
+    },
+  ]
+  const { channel, requests } = remote(completed, completed)
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    title: (session) => (session === 's' ? 'Trip' : undefined),
+  })
+  const send = tool(social, 'contact.send')
+  await send({ to: 'bob', text: 'hi' }, { session: 's' })
+  await send({ to: 'bob', text: 'hi' }, { session: 'other' })
+  expect(requests[0]!.params.message!.metadata).toEqual({ sessionTitle: 'Trip' })
+  expect(requests[1]!.params.message!.metadata).toBeUndefined()
 })

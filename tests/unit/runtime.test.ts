@@ -1017,6 +1017,7 @@ test('runtime sessions API lists, reads, stops and interjects owner messages ove
     await expect(api.sessions.read(task.name, 'missing')).rejects.toThrow('NOT_FOUND')
     expect(await api.sessions.stop(task.name, 'missing')).toBe(false)
     await expect(api.sessions.interject(task.name, 'missing', 'x')).rejects.toThrow('NOT_FOUND')
+    await expect(api.sessions.rename(task.name, 'missing', 'x')).rejects.toThrow('NOT_FOUND')
     transport.mockResolvedValueOnce(answer('hello'))
     await api.send(input, vi.fn(), new AbortController().signal)
     expect(await api.sessions.list(task.name)).toEqual([
@@ -1028,6 +1029,15 @@ test('runtime sessions API lists, reads, stops and interjects owner messages ove
         status: 'idle',
       }),
     ])
+    expect(await api.sessions.rename(task.name, task.session, 'Renamed chat')).toMatchObject({
+      id: task.session,
+      title: 'Renamed chat',
+      lastMessage: 'hello',
+      status: 'idle',
+    })
+    expect((await api.sessions.list(task.name))[0]!.title).toBe('Renamed chat')
+    await expect(api.sessions.rename(task.name, task.session, ' ')).rejects.toThrow('INVALID_INPUT')
+    await expect(api.sessions.rename(task.name, 'missing', 'x')).rejects.toThrow('NOT_FOUND')
     expect(await api.sessions.read(task.name, task.session)).toEqual([
       expect.objectContaining({
         senderId: 'owner',

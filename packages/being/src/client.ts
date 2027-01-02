@@ -170,6 +170,9 @@ export function openLibrary(
           interject: (): SessionMessage => {
             throw Error('NOT_FOUND')
           },
+          rename: (): SessionSummary => {
+            throw Error('NOT_FOUND')
+          },
         }
       return openSessions(db, JSON.stringify(['local', 'self', id]), Date.now)
     },
@@ -389,14 +392,16 @@ function connectBeing(
       opened = await openSocial({
         ...options,
         guardian: owner,
-        session: (contact, principal, contextId) => {
+        session: (contact, principal, contextId, title) => {
           const session = person.sessions.a2a(principal, contextId, contact.access)
           person.sessions.ensure(
             session,
             conversationMeta(person.profile().name, contact.owner ? undefined : contact),
           )
+          if (title) person.sessions.rename(session, title)
           return session
         },
+        title: (session) => person.sessions.get(session)?.title,
         tasks: durableTasks(db, space, Date.now),
         now: Date.now,
         respond: (turn, access, signal) =>

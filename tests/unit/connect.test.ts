@@ -94,14 +94,18 @@ function setup(env: NodeJS.ProcessEnv = {}, defaults = false) {
     sign: (challenge) => 'river:' + challenge,
     verify: (id, challenge, signature) => signature === id + ':' + challenge,
   }
-  async function hear(from: string, content: string) {
+  async function hear(
+    from: string,
+    content: string,
+    extra: { contextId?: string; metadata?: Record<string, unknown> } = {},
+  ) {
     const client = createClient(async function* (body) {
       const reply = await port.receive(from, body, '1.0')
       yield reply as string
     })
     const parts = [{ text: content }]
     const { task } = await client.send({
-      message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts },
+      message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts, ...extra },
     })
     const [artifact] = task!.artifacts ?? []
     return { state: task!.status.state, text: artifact && (artifact.parts[0] as any).text }
@@ -452,4 +456,29 @@ test('a guest turn resolves the default model per turn and fails when it is remo
   clearModelProfile(root)
   expect((await hear('bob', 'gone')).state).toBe('TASK_STATE_FAILED')
   expect(transport).toHaveBeenCalledTimes(2)
+})
+
+
+test('A2A message metadata names the session and survives later messages', async () => {
+  const { being, transport, options, hear } = setup({ FRIDAY_BEING_BODY: 'none' })
+  await being.connect(options)
+  transport.mockResolvedValueOnce(text('first')).mockResolvedValueOnce(text('second'))
+  expect(
+    await hear('bob', 'hello', {
+      contextId: 'ctx-title',
+      metadata: { sessionTitle: 'Project X' },
+    }),
+  ).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'first' })
+  expect(being.sessions.list()).toHaveLength(1)
+  expect(being.sessions.list()[0]).toMatchObject({
+    kind: 'a2a',
+    title: 'Project X',
+    lastMessage: 'first',
+  })
+  expect(await hear('bob', 'again', { contextId: 'ctx-title' })).toEqual({
+    state: 'TASK_STATE_COMPLETED',
+    text: 'second',
+  })
+  expect(being.sessions.list()).toHaveLength(1)
+  expect(being.sessions.list()[0]!.title).toBe('Project X')
 })

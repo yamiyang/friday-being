@@ -175,7 +175,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
          next_check_at,interest,relevance,updated_at)
        VALUES(?,?,?,?,?,?,?,'',0,'idle',?,?,?,?)
        ON CONFLICT(space,id) DO UPDATE SET
-         kind=excluded.kind, title=excluded.title, participants=excluded.participants,
+         kind=excluded.kind, participants=excluded.participants,
          members=excluded.members, goal=COALESCE(excluded.goal,sessions_v1.goal),
          next_check_at=COALESCE(excluded.next_check_at,sessions_v1.next_check_at),
          interest=COALESCE(excluded.interest,sessions_v1.interest),
@@ -333,6 +333,15 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
       text(session),
     )
   }
+  function rename(session: string, title: string): SessionSummary {
+    const id = text(session)
+    const value = text(title, 80)
+    const changed = db
+      .prepare('UPDATE sessions_v1 SET title=?, updated_at=? WHERE space=? AND id=?')
+      .run(value, now(), space, id).changes
+    if (changed !== 1) throw Error('NOT_FOUND')
+    return get(id)!
+  }
   function stop(session: string) {
     return (
       db
@@ -369,6 +378,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     page,
     read,
     setStatus,
+    rename,
     stop,
     a2a,
   }

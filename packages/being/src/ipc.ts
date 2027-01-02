@@ -29,6 +29,7 @@ type Control =
   | { op: 'sessions.read'; name: string; session: string }
   | { op: 'sessions.stop'; name: string; session: string }
   | { op: 'sessions.interject'; name: string; session: string; text: string }
+  | { op: 'sessions.rename'; name: string; session: string; title: string }
 type Response<T extends Control> = T extends { op: 'mailbox' }
   ? Awaited<ReturnType<Runtime['channels']['mailbox']>>
   : T extends ChannelSync
@@ -49,7 +50,9 @@ type Response<T extends Control> = T extends { op: 'mailbox' }
                   ? boolean
                   : T extends { op: 'sessions.interject' }
                     ? ReturnType<Runtime['sessions']['interject']>
-                    : boolean
+                    : T extends { op: 'sessions.rename' }
+                      ? ReturnType<Runtime['sessions']['rename']>
+                      : boolean
 const protocol = 'being/1'
 const MAX_FRAME = 2 ** 24
 function path(home: string) {
@@ -101,6 +104,8 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
       return rt.sessions.stop(c.name, c.session)
     case 'sessions.interject':
       return rt.sessions.interject(c.name, c.session, c.text)
+    case 'sessions.rename':
+      return rt.sessions.rename(c.name, c.session, c.title)
     default:
       throw Error('BAD_REQUEST')
   }
@@ -228,6 +233,8 @@ export function runtimeClient(home: string) {
       stop: (name: string, session: string) => call({ op: 'sessions.stop', name, session }),
       interject: (name: string, session: string, text: string) =>
         call({ op: 'sessions.interject', name, session, text }),
+      rename: (name: string, session: string, title: string) =>
+        call({ op: 'sessions.rename', name, session, title }),
     },
     async send(
       input: Submission,
