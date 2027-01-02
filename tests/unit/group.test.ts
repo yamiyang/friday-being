@@ -221,3 +221,17 @@ test('groupToolsFromEnv requires url, token, transport and optional being scope'
   )!
   expect(tools.tools.map((entry) => entry.name)).toContain('group.read')
 })
+
+
+test('group tools accept group:<id> as well as the bare group id', async () => {
+  const { sessions, bridge, plugin } = open()
+  const created = JSON.parse(await tool(plugin, 'group.create')({ title: 'Prefixed', members: 'bob' }))
+  const prefixed = 'group:' + created.id
+  expect(JSON.parse(await tool(plugin, 'group.members')({ group: prefixed })).id).toBe(created.id)
+  expect(JSON.parse(await tool(plugin, 'group.add')({ group: prefixed, member: 'carol' })).members.map((m: { id: string }) => m.id)).toContain('carol')
+  bridge.receive(created.id, { senderId: 'bob', text: 'hello' })
+  const page = JSON.parse(await tool(plugin, 'group.read')({ group: prefixed, before: '' }))
+  expect(page.messages[0].text).toBe('hello')
+  expect(JSON.parse(await tool(plugin, 'group.send')({ group: prefixed, text: 'reply' })).group).toBe(created.id)
+  expect(sessions.get('group:' + created.id)!.title).toBe('Prefixed')
+})

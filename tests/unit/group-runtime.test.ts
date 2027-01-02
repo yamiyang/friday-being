@@ -2,7 +2,9 @@ import { expect, test, vi, onTestFinished } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import * as client from '../../packages/being/src/client.js'
+import { openBeing } from '../../packages/being/src/index.js'
 import { InMemoryGroupBridge } from '../../packages/being/src/group.js'
 
 const identity = { name: 'Rio', gender: '', persona: 'reader' }
@@ -29,15 +31,20 @@ function tool(name: string, args: object) {
     usage: { completion_tokens: 3, prompt_tokens: 4 },
   })
 }
+function focusReply(sessions: object[], globalNotes: string[] = ['global note'], defer: string[] = []) {
+  return answer(JSON.stringify({ globalNotes, defer, sessions }))
+}
 function setup(options: { role?: 'participant' | 'observer'; env?: Record<string, string | undefined>; manualClose?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'group-rt-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const bridge = new InMemoryGroupBridge({ id: 'Rio', name: 'Rio' }, { now: () => 100, role: options.role })
   const group = bridge.create('Team', ['bob', 'owner'])
-  const models: Response[] = []
+  const models: (Response | Promise<Response>)[] = []
+  const requests: string[] = []
   const transport = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const textUrl = String(url)
     if (!textUrl.startsWith(base)) {
+      if (init?.body) requests.push(String(init.body))
       const next = models.shift()
       if (!next) throw Error('UNEXPECTED_MODEL ' + textUrl)
       return next
@@ -68,7 +75,7 @@ function setup(options: { role?: 'participant' | 'observer'; env?: Record<string
     FRIDAY_BEING_GROUP_BRIDGE_URL: base,
     FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 'secret',
     FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Rio',
-    FRIDAY_BEING_GROUP_POLL_MS: '60000',
+    FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '60000',
     ...options.env,
   }
   const rt = client.openRuntime(dir, env, transport as unknown as typeof fetch)
@@ -77,116 +84,252 @@ function setup(options: { role?: 'participant' | 'observer'; env?: Record<string
     models.push(answer('seed'))
     await rt.submit({ name: 'Rio', session: 'desk', id: 'seed', identity, model, cwd: dir, message: 'hello' })
   }
-  return { dir, bridge, group, models, transport, rt, seed }
+  return { dir, bridge, group, models, requests, transport, rt, seed }
 }
-async function waitApproval(rt: ReturnType<typeof setup>['rt'], session: string) {
-  const row = await vi.waitFor(() => {
-    const found = rt.recent('Rio').find((entry) => entry.session === session)
-    expect(found).toBeDefined()
-    return found!
+async function groupRow(rt: ReturnType<typeof setup>['rt'], session: string, count = 1) {
+  return vi.waitFor(() => {
+    const rows = rt.recent('Rio').filter((entry) => entry.session === session)
+    expect(rows.length).toBe(count)
+    return rows
   })
-  const key = { name: 'Rio', session, id: String(row.id) }
-  await vi.waitFor(() => {
-    expect(rt.read(key, 0)?.events.some((event) => event.type === 'approval')).toBe(true)
-  })
-  return key
 }
 
-test('Chat group message wakes Being, replies through group.send and does not repeat', async () => {
-  const { bridge, group, models, rt, seed } = setup()
+test('lifecycle runs subconscious focus then group turn, group:<id> tools broadcast and plain text does not', async () => {
+  const { dir, bridge, group, models, requests, rt, seed } = setup()
   await seed()
+  const memoryDb = new DatabaseSync(join(dir, '.friday', 'being', 'memory.sqlite'))
+  try {
+    const person = openBeing(memoryDb, {
+      scope: { tenant: 'local', owner: 'self', id: 'Rio' },
+      identity,
+      now: () => 1,
+    })
+    person.record({
+      id: 'note',
+      event: 'note',
+      source: 'note',
+      label: 'group-topic',
+      detail: 'remember the group',
+      expected: 0,
+      status: 'claim',
+    })
+  } finally {
+    memoryDb.close()
+  }
+  const session = 'group:' + group.id
   bridge.receive(group.id, { senderId: 'bob', senderName: 'Bob', senderKind: 'human', text: '大家好' })
   models.push(
-    tool('group_read', { group: group.id, before: '' }),
-    tool('group_send', { group: group.id, text: 'Hello everyone' }),
-    answer('replied'),
+    focusReply([{ session, priority: 2, summary: 'focus summary', suggestion: 'reply', memories: ['m'] }]),
+    tool('group_read', { group: 'group:' + group.id, before: '' }),
+    tool('group_send', { group: 'group:' + group.id, text: 'Hello everyone' }),
+    answer('plain assistant text'),
   )
   await rt.groupPoll()
-  const session = 'group:' + group.id
-  await vi.waitFor(() => {
-    const row = rt.recent('Rio').find((entry) => entry.session === session)
-    expect(row).toBeDefined()
-    expect(rt.read({ name: 'Rio', session, id: String(row!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'replied' })
-  })
-  expect(bridge.read(group.id, '').messages).toEqual(
+  const rows = await groupRow(rt, session)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'plain assistant text',
+    }),
+  )
+  const messages = bridge.read(group.id, '').messages
+  expect(messages).toEqual(
     expect.arrayContaining([expect.objectContaining({ senderId: 'Rio', text: 'Hello everyone' })]),
   )
-  const before = rt.recent('Rio').length
-  await rt.groupPoll()
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(rt.recent('Rio').length).toBe(before)
+  expect(messages.some((message) => message.text === 'plain assistant text')).toBe(false)
+  expect(requests.some((body) => body.includes('group id = ' + group.id))).toBe(true)
+  expect(requests.some((body) => body.includes('focus summary'))).toBe(true)
+  expect(requests.some((body) => body.includes('global note'))).toBe(true)
+  expect(requests.some((body) => body.includes('group-topic'))).toBe(true)
   const summary = rt.sessions.list('Rio').find((entry) => entry.id === session)!
   expect(summary).toMatchObject({ kind: 'group', title: 'Team' })
   expect(summary.participants.map((actor) => actor.id)).toEqual(['Rio', 'bob'])
   expect(summary.members).toEqual(expect.arrayContaining([{ actorId: 'owner', role: 'observer' }]))
-  expect(rt.sessions.read('Rio', session).map((message) => message.text)).toEqual(
-    expect.arrayContaining(['大家好', 'Hello everyone']),
-  )
-})
-
-test('@Being group mention preempts queued normal groups and is delivered once', async () => {
-  const { bridge, group, models, rt, seed } = setup()
-  await seed()
-  const other = bridge.create('Other', ['bob'])
-  const third = bridge.create('Third', ['bob'])
-  const session = 'group:' + group.id
-  bridge.receive(group.id, { senderId: 'bob', text: 'normal message' })
-  models.push(tool('group_create', { title: 'Held', members: 'bob' }), answer('first done'))
-  await rt.groupPoll()
-  const key = await waitApproval(rt, session)
-  bridge.receive(group.id, { senderId: 'bob', text: 'later normal' })
-  bridge.receive(other.id, { senderId: 'bob', text: '@Rio urgent', mentions: ['Rio'] })
-  bridge.receive(third.id, { senderId: 'bob', text: 'third normal' })
-  models.push(answer('urgent handled'), answer('normal handled'), answer('third handled'))
-  await rt.groupPoll()
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  expect(rt.approve(key, rt.read(key, 0)!.events.find((event) => event.type === 'approval')!.id, true)).toBe(true)
-  await vi.waitFor(() => expect(rt.read(key, 0)?.reply).toMatchObject({ type: 'done' }))
-  await vi.waitFor(() => {
-    const rows = rt.recent('Rio')
-    const otherRow = rows.find((entry) => entry.session === 'group:' + other.id)
-    expect(otherRow).toBeDefined()
-    expect(rt.read({ name: 'Rio', session: 'group:' + other.id, id: String(otherRow!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'urgent handled' })
-    const later = rows.find((entry) => entry.session === session && entry.id !== key.id)
-    expect(later).toBeDefined()
-    expect(rt.read({ name: 'Rio', session, id: String(later!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'normal handled' })
-    const thirdRow = rows.find((entry) => entry.session === 'group:' + third.id)
-    expect(thirdRow).toBeDefined()
-    expect(rt.read({ name: 'Rio', session: 'group:' + third.id, id: String(thirdRow!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'third handled' })
-  })
   const before = rt.recent('Rio').length
   await rt.groupPoll()
   await new Promise((resolve) => setTimeout(resolve, 10))
   expect(rt.recent('Rio').length).toBe(before)
-})
-
-test('auto polling wakes on unread group messages', async () => {
-  const { bridge, group, models, rt, seed } = setup({ env: { FRIDAY_BEING_GROUP_POLL_MS: '10' } })
-  await seed()
-  bridge.receive(group.id, { senderId: 'bob', text: 'auto hello' })
-  models.push(answer('auto reply'))
-  const session = 'group:' + group.id
-  await vi.waitFor(() => {
-    const row = rt.recent('Rio').find((entry) => entry.session === session)
-    expect(row).toBeDefined()
-    expect(rt.read({ name: 'Rio', session, id: String(row!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'auto reply' })
-  })
-})
-
-test('observer group membership never wakes the Being', async () => {
-  const { bridge, group, models, rt, seed } = setup({ role: 'observer' })
-  await seed()
-  bridge.receive(group.id, { senderId: 'bob', text: '@Rio hello' })
+  bridge.receive(group.id, { senderId: 'bob', text: 'second message' })
+  models.push(
+    focusReply([{ session, priority: 2, summary: 'second focus', suggestion: 'reply', memories: [] }]),
+    answer('second handled'),
+  )
   await rt.groupPoll()
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  expect(rt.recent('Rio').filter((entry) => entry.session === 'group:' + group.id)).toEqual([])
+  const secondRows = await groupRow(rt, session, 2)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(secondRows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'second handled',
+    }),
+  )
+})
+
+test('@Being mention takes the urgent fast path without subconscious', async () => {
+  const { bridge, group, models, rt, seed } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: '@Rio urgent', mentions: ['Rio'] })
+  models.push(tool('group_send', { group: group.id, text: 'urgent reply' }), answer('urgent done'))
+  await rt.groupPoll()
+  const rows = await groupRow(rt, session)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'urgent done',
+    }),
+  )
+  expect(bridge.read(group.id, '').messages).toEqual(
+    expect.arrayContaining([expect.objectContaining({ senderId: 'Rio', text: 'urgent reply' })]),
+  )
   expect(models).toEqual([])
 })
 
-test('group polling handles missing bridge, empty library, default being and unknown target', async () => {
-  const noBridge = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_URL: '' } })
+test('group turn may choose not to reply and assistant text is not broadcast', async () => {
+  const { bridge, group, models, rt, seed } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'anyone?' })
+  models.push(
+    focusReply([{ session, priority: 1, summary: 'skip', suggestion: 'no reply', memories: [] }]),
+    answer('I will not reply'),
+  )
+  await rt.groupPoll()
+  const rows = await groupRow(rt, session)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'I will not reply',
+    }),
+  )
+  expect(bridge.read(group.id, '').messages.map((message) => message.text)).toEqual(['anyone?'])
+  expect(bridge.pending()).toEqual([])
+  const before = rt.recent('Rio').length
+  await rt.groupPoll()
+  expect(rt.recent('Rio').length).toBe(before)
+})
+
+test('subconscious failures and timeouts fall back to deterministic focus', async () => {
+  const { bridge, group, models, rt, seed } = setup({ env: { FRIDAY_BEING_FOCUS_TIMEOUT_MS: '10' } })
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'first' })
+  models.push(answer('not json'), answer('fallback handled'))
+  await rt.groupPoll()
+  let rows = await groupRow(rt, session)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'fallback handled',
+    }),
+  )
+  bridge.receive(group.id, { senderId: 'bob', text: 'second' })
+  models.push(new Promise<Response>(() => {}), answer('timeout handled'))
+  await rt.groupPoll()
+  rows = await groupRow(rt, session, 2)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'timeout handled',
+    }),
+  )
+})
+
+test('lifecycle loop starts automatically, does not duplicate and stops on close', async () => {
+  const { bridge, group, models, requests, rt, seed } = setup({
+    env: { FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '10' },
+    manualClose: true,
+  })
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'auto hello' })
+  models.push(
+    focusReply([{ session, priority: 1, summary: 'auto', suggestion: 'reply', memories: [] }]),
+    answer('auto reply'),
+  )
+  const rows = await groupRow(rt, session)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'auto reply',
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toHaveLength(1)
+  const before = requests.length
+  await rt.close()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(requests.length).toBe(before)
+  await rt.groupPoll()
+})
+
+test('concurrent lifecycle ticks are single-flight and observer never wakes', async () => {
+  const { bridge, group, models, rt, seed } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'single' })
+  models.push(
+    focusReply([{ session, priority: 1, summary: 'single', suggestion: 'reply', memories: [] }]),
+    answer('single done'),
+  )
+  await Promise.all([rt.groupPoll(), rt.groupPoll()])
+  const rows = await groupRow(rt, session)
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'single done',
+    }),
+  )
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toHaveLength(1)
+  const observer = setup({ role: 'observer' })
+  await observer.seed()
+  observer.bridge.receive(observer.group.id, { senderId: 'bob', text: '@Rio hello' })
+  await observer.rt.groupPoll()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(observer.rt.recent('Rio').filter((entry) => entry.session === 'group:' + observer.group.id)).toEqual([])
+  expect(observer.models).toEqual([])
+})
+
+test('lifecycle skips while a turn is active and failed wake keeps unread messages', async () => {
+  const busy = setup()
+  await busy.seed()
+  let release!: (response: Response) => void
+  const gate = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  busy.models.push(gate)
+  const activeTask = busy.rt.submit({ name: 'Rio', session: 'desk', id: 'busy', identity, model, cwd: busy.dir, message: 'hold' })
+  await vi.waitFor(() => expect(busy.rt.busy()).toBe(true))
+  busy.bridge.receive(busy.group.id, { senderId: 'bob', text: 'wait' })
+  await busy.rt.groupPoll()
+  expect(busy.rt.recent('Rio').filter((entry) => entry.session === 'group:' + busy.group.id)).toEqual([])
+  release(answer('done'))
+  await activeTask
+
+  const failed = setup({ manualClose: true })
+  failed.bridge.receive(failed.group.id, { senderId: 'bob', text: 'retry me' })
+  const lib = client.openLibrary(failed.dir, { FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  try {
+    lib.open(identity, model)
+  } finally {
+    lib.close()
+  }
+  await failed.rt.groupPoll()
+  await failed.rt.groupPoll()
+  const rows = failed.rt.recent('Rio').filter((entry) => entry.session === 'group:' + failed.group.id)
+  expect(rows).toHaveLength(1)
+  expect(failed.rt.read({ name: 'Rio', session: 'group:' + failed.group.id, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({ type: 'error' })
+  expect(failed.bridge.pending()).toHaveLength(1)
+  await failed.rt.close()
+})
+
+test('lifecycle polling handles missing bridge, empty library, default being and unknown target', async () => {
+  const noBridge = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_URL: '' }, manualClose: true })
   await noBridge.rt.groupPoll()
-  const empty = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_BEING: undefined, FRIDAY_BEING_GROUP_POLL_MS: undefined } })
+  await noBridge.rt.close()
+  await noBridge.rt.groupPoll()
+  const empty = setup({
+    env: { FRIDAY_BEING_GROUP_BRIDGE_BEING: undefined, FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: undefined },
+  })
   await empty.rt.groupPoll()
   await empty.seed()
   await empty.rt.groupPoll()
@@ -195,37 +338,4 @@ test('group polling handles missing bridge, empty library, default being and unk
   await unknown.rt.groupPoll()
   const noToken = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_TOKEN: '' } })
   await noToken.rt.groupPoll()
-  const firstWake = setup()
-  bridge0(firstWake.bridge).receive(firstWake.group.id, { senderId: 'bob', text: 'before seed' })
-  const lib = client.openLibrary(firstWake.dir, { FRIDAY_BEING_CRITIC_TOKENS: '0' })
-  try {
-    lib.open(identity, model)
-    expect(lib.list().map((entry) => entry.name)).toContain('Rio')
-  } finally {
-    lib.close()
-  }
-  firstWake.models.push(answer('from prior-less wake'))
-  await firstWake.rt.groupPoll()
-  await vi.waitFor(() => {
-    const row = firstWake.rt.recent('Rio').find((entry) => entry.session === 'group:' + firstWake.group.id)
-    expect(row).toBeDefined()
-  })
-})
-function bridge0(bridge: InMemoryGroupBridge) {
-  return bridge
-}
-
-
-test('closing runtime clears queued group wake timers', async () => {
-  const { bridge, group, models, rt, seed } = setup({ manualClose: true })
-  await seed()
-  const session = 'group:' + group.id
-  bridge.receive(group.id, { senderId: 'bob', text: 'first' })
-  models.push(tool('group_create', { title: 'Held', members: 'bob' }))
-  await rt.groupPoll()
-  const key = await waitApproval(rt, session)
-  expect(key.id).toBeTruthy()
-  bridge.receive(group.id, { senderId: 'bob', text: 'queued' })
-  await rt.groupPoll()
-  await rt.close()
 })

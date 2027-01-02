@@ -511,6 +511,7 @@ function connectBeing(
     attachments?: readonly ImageAttachment[],
     recordUser = true,
     replyTo?: string,
+    focus?: string,
   ): Promise<Reply> {
     const driver = plan?.() ?? configured()
     if (!driver) throw Error('MISSING_PROVIDER')
@@ -531,6 +532,7 @@ function connectBeing(
           attachments,
           recordUser,
           replyTo,
+          focus,
         ),
       )
     } finally {
@@ -549,6 +551,7 @@ function connectBeing(
     attachments?: readonly ImageAttachment[],
     recordUser = true,
     replyTo?: string,
+    focus?: string,
   ): Promise<Reply> {
     const toolProviders = channel ? [channel.tools, ...plugins] : plugins
     const readTools = new Set(
@@ -672,6 +675,7 @@ function connectBeing(
         ...(attachments?.length ? { attachments: [...attachments] } : {}),
         ...(recordUser ? {} : { recordUser: false }),
         ...(replyTo ? { replyTo } : {}),
+        ...(focus ? { focus } : {}),
       },
       counted,
       signal,

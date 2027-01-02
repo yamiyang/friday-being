@@ -220,6 +220,11 @@ function need(value: string | undefined) {
   return value.trim()
 }
 
+function groupId(value: string | undefined) {
+  const id = need(value)
+  return id.startsWith('group:') ? id.slice(6) : id
+}
+
 function actor(member: GroupMember): Actor {
   return {
     kind: member.kind,
@@ -316,7 +321,7 @@ export function groupPlugin(
         write: true,
         approval: true,
         async execute({ group, member }) {
-          const info = await bridge.add(need(group), need(member))
+          const info = await bridge.add(groupId(group), need(member))
           syncGroup(info)
           return JSON.stringify(info)
         },
@@ -329,8 +334,9 @@ export function groupPlugin(
         write: false,
         approval: false,
         async execute({ group, text }) {
-          const message = await bridge.send(need(group), need(text))
-          const info = await bridge.members(group!)
+          const id = groupId(group)
+          const message = await bridge.send(id, need(text))
+          const info = await bridge.members(id)
           syncGroup(info)
           syncMessages(info, [message])
           return JSON.stringify(message)
@@ -344,7 +350,7 @@ export function groupPlugin(
         write: false,
         approval: false,
         async execute({ group, before }) {
-          const page = await bridge.read(need(group), before || undefined)
+          const page = await bridge.read(groupId(group), before || undefined)
           syncGroup(page.group)
           syncMessages(page.group, page.messages)
           options.sessions.read(sessionId(page.group.id))
@@ -358,7 +364,7 @@ export function groupPlugin(
         write: false,
         approval: false,
         async execute({ group }) {
-          const info = await bridge.members(need(group))
+          const info = await bridge.members(groupId(group))
           syncGroup(info)
           return JSON.stringify(info)
         },
