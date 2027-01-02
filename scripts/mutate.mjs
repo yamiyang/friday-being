@@ -80,7 +80,7 @@ const faults = [
   ['web', '!server || !port', '!server'],
   ['client', 'Date.now, { verify })', 'Date.now)'],
   ['client', '(await options.verify?.(signer!, challenge, signature)) === true', 'true'],
-  ['social', "contact.access === 'chat' ? undefined", 'false ? undefined'],
+  ['social', "contact.access === 'chat' && !localPeer ? undefined", 'false ? undefined'],
   ['social', "restricted: contact.access === 'delegate'", 'restricted: false'],
   ['client', 'bodyOwners?.[name] ?? owner', 'owner'],
   ['online', 'if (!restoring) saved.invalidate', 'if (false) saved.invalidate'],

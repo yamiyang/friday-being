@@ -7,8 +7,8 @@ import {
   type Keychain,
   type ModelEndpoint,
 } from './model.js'
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
@@ -219,6 +219,7 @@ export function openLibrary(
         resources,
         defaults,
         (verify) => personalBodies(home, env, cwd, Date.now, { verify }),
+        home,
         mode,
         sharedLane,
         () => accounts().provider(identity.name, transport ?? config?.transport),
@@ -299,8 +300,17 @@ export function explainError(code: string, request: string, acted = false) {
   return undefined
 }
 // Tools without side effects. Anything else may have changed something when a turn fails.
-const reads = new Set(['fs.read', 'memory.read', 'introspect', 'context.recall'])
+const reads = new Set(['fs.read', 'fs.grep', 'fs.glob', 'fs.list', 'memory.read', 'introspect', 'context.recall'])
 
+function hasLocalPolicy(home: string, being: string) {
+  const file = join(
+    home,
+    '.friday',
+    'local-body',
+    createHash('sha256').update(JSON.stringify(being)).digest('hex') + '.json',
+  )
+  return existsSync(file)
+}
 // Same owner, key, limits and review policy as the Friday Being CLI.
 // Nothing in this adapter edits a ChatInput or executes a proposed tool.
 function connectBeing(
@@ -311,6 +321,7 @@ function connectBeing(
   resources: Set<() => Promise<void>>,
   defaults: () => Provider | undefined,
   lend: (verify: VerifyOwner) => BodyTransfers,
+  policyHome: string,
   mode?: string,
   lane = { tail: Promise.resolve() as Promise<unknown> },
   plan?: () => ModelProvider | undefined,
@@ -545,16 +556,23 @@ function connectBeing(
               guest = false
             }
           }),
-        body(_, session) {
-          const grant = bodyLink.grant(session)
-          if (!grant) return
-          signers.clear()
-          for (const [name, item] of Object.entries(
-            'grants' in grant ? grant.grants : { local: grant },
-          )) {
-            signers.set(item.id, bodyOwners?.[name] ?? owner)
+        body(contact, session) {
+          const localPeer =
+            contact.local === true && contact.kind === 'agent' && contact.channel !== 'web'
+          if (localPeer && !hasLocalPolicy(policyHome, identity.name)) return
+          try {
+            const grant = bodyLink.grant(session)
+            if (!grant) return
+            signers.clear()
+            for (const [name, item] of Object.entries(
+              'grants' in grant ? grant.grants : { local: grant },
+            )) {
+              signers.set(item.id, bodyOwners?.[name] ?? owner)
+            }
+            return { grant, owner: (item) => signers.get(item.id) }
+          } catch {
+            return
           }
-          return { grant, owner: (item) => signers.get(item.id) }
         },
       })
     } catch (error) {

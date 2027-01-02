@@ -840,7 +840,10 @@ test('contacts are listed with their encryption, and plain channels need accepta
     { id: 'shop', name: 'SHOP', kind: 'agent', endToEnd: false, available: false },
   ])
   const send = tool(social, 'contact.send')
-  await expect(send({ to: 'shop', text: 'hi' })).rejects.toMatchObject({ code: 'CONFLICT' })
+  expect(await send({ to: 'shop', text: 'hi' })).toMatchObject({
+    ok: false,
+    error: { code: 'UNAVAILABLE', to: 'shop', hint: expect.any(String) },
+  })
   expect(turns).toEqual([])
   people[0] = person('shop', { plaintext: true })
   expect(await send({ to: 'shop', text: 'hi' })).toEqual({
@@ -852,8 +855,14 @@ test('contacts are listed with their encryption, and plain channels need accepta
   })
   people[0] = person('shop', { channel: 'gone' })
   expect((await tool(social, 'contact.list')({}))[0].available).toBe(false)
-  await expect(send({ to: 'shop', text: 'hi' })).rejects.toMatchObject({ code: 'NOT_FOUND' })
-  await expect(send({ to: 'nobody', text: 'hi' })).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  expect(await send({ to: 'shop', text: 'hi' })).toMatchObject({
+    ok: false,
+    error: { code: 'UNAVAILABLE', to: 'shop' },
+  })
+  expect(await send({ to: 'nobody', text: 'hi' })).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND', to: 'nobody', hint: expect.any(String) },
+  })
   await expect(send({ to: 'shop', text: ' ' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
 })
 
@@ -1184,9 +1193,9 @@ test('a transport can resolve a destination outside the contact list without adm
     )
     expect(receiver.turns).toHaveLength(1)
     await expect(net.port('alice').receive('bob', '{}')).rejects.toThrow('UNKNOWN_CONTACT')
-    await expect(
-      tool(sender.social, 'contact.send')({ to: 'unknown', text: 'hi' }),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    expect(
+      await tool(sender.social, 'contact.send')({ to: 'unknown', text: 'hi' }),
+    ).toMatchObject({ ok: false, error: { code: 'NOT_FOUND', to: 'unknown' } })
   } finally {
     await sender.social.close()
     await receiver.social.close()
@@ -1459,4 +1468,465 @@ test('A2A rejects a contact that disappears before execution with explicit code'
   const sent = await net.client('bob', 'me').send(say('gone'))
   const task = await awaitTask(db, 'me', 'bob', sent.task!.id, 'TASK_STATE_REJECTED')
   expect(task.status.message?.parts?.[0]).toMatchObject({ text: 'REJECTED: UNKNOWN_CONTACT' })
+})
+
+test('same-owner local Being peers may borrow a Body even with chat access', async () => {
+  const net = wire()
+  const { body, calls } = studio()
+  const being = openBeing(new DatabaseSync(':memory:'), {
+    scope: { tenant: 'local', owner: 'self', id: 'me' },
+    now: () => 1,
+    allowance: { interactive: 4096 },
+    steps: 3,
+  })
+  const model = script(writing, 'saved', 'no tools')
+  const local = person('bob', { access: 'chat', local: true, channel: 'wire' })
+  const remote = person('eve', { access: 'chat', channel: 'wire' })
+  const seen: string[] = []
+  await open(net, 'me', [local, remote], {
+    respond: (turn, access, signal) => being.send(turn, model.provider, signal, access),
+    body: (contact, session) => {
+      seen.push(contact.id)
+      if (contact.id !== 'bob') return
+      const grant = createBodyAuthority(body, {
+        tenant: 'local', workspace: 'w', principal: being.principal, session: 'own',
+      }).issue({
+        relationship: 'private',
+        principal: being.principal,
+        session,
+        capabilities: ['fs.write'],
+      })
+      return { grant }
+    },
+  })
+  expect(output((await net.client('bob', 'me').send(say('write'))).task)).toEqual(['saved'])
+  await net.client('eve', 'me').send(say('write'))
+  expect(calls).toEqual(['a.txt'])
+  expect(seen).toEqual(['bob'])
+  model.verify()
+})
+
+test('local markers on non-agent or web contacts do not borrow a Body', async () => {
+  const net = wire()
+  const loan = vi.fn()
+  const turns: string[] = []
+  await open(net, 'me', [
+    person('human', { kind: 'human', access: 'chat', local: true, channel: 'web' }),
+    person('web', { channel: 'web', plaintext: true, access: 'chat', local: true }),
+  ], {
+    channels: [net.channel('me', 'web')],
+    body: loan,
+    respond: async (turn) => {
+      turns.push(turn.user)
+      return done('ok')
+    },
+  })
+  await net.client('human', 'me').send(say('hi human'))
+  await net.client('web', 'me').send(say('hi web'))
+  expect(loan).not.toHaveBeenCalled()
+  expect(turns).toEqual(['hi human', 'hi web'])
+})
+
+test('contact.send splits long messages into bounded A2A chunks with metadata', async () => {
+  const requests: any[] = []
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      requests.push(request)
+      const task = {
+        id: 't' + requests.length,
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: 'a', parts: [{ text: 'ok' + requests.length }] }],
+      }
+      yield JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { task } })
+    },
+  }
+  const sent = vi.fn()
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    sent,
+  })
+  const long = '中'.repeat(5000)
+  const reply = await tool(social, 'contact.send')({ to: 'bob', text: long })
+  expect(requests).toHaveLength(2)
+  expect(requests[0]!.params.message.parts[0].text).toBe('中'.repeat(4096))
+  expect(requests[1]!.params.message.parts[0].text).toBe('中'.repeat(904))
+  expect(requests[0]!.params.message.messageId).not.toBe(requests[1]!.params.message.messageId)
+  expect(requests[0]!.params.message.metadata).toEqual({
+    sessionTitle: 'Topic',
+    chunk: { id: expect.any(String), index: 0, total: 2 },
+  })
+  expect(requests[1]!.params.message.metadata).toEqual({
+    sessionTitle: 'Topic',
+    chunk: { id: requests[0]!.params.message.metadata.chunk.id, index: 1, total: 2 },
+  })
+  expect(requests[1]!.params.message.contextId).toBe(requests[0]!.params.message.contextId)
+  expect(reply).toMatchObject({ status: 'completed', tasks: ['t1', 't2'], text: 'ok1\nok2' })
+  expect(sent).toHaveBeenCalledOnce()
+  expect(sent.mock.calls[0]![3]).toBe(long)
+})
+
+test('contact.send stops after a failed long-message chunk and rejects oversized input', async () => {
+  const requests: any[] = []
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      requests.push(request)
+      const task = {
+        id: 't1',
+        status: {
+          state: 'TASK_STATE_FAILED',
+          message: { messageId: 'm', role: 'ROLE_AGENT', parts: [{ text: 'FAILED: X' }] },
+        },
+      }
+      yield JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { task } })
+    },
+  }
+  const { social } = await open(wire(), 'me', [person('bob')], { channels: [channel] })
+  const reply = await tool(social, 'contact.send')({ to: 'bob', text: 'x'.repeat(5000) })
+  expect(requests).toHaveLength(1)
+  expect(reply).toMatchObject({ status: 'failed', tasks: ['t1'], text: 'FAILED: X' })
+  await expect(tool(social, 'contact.send')({ to: 'bob', text: 'x'.repeat(65537) })).rejects.toMatchObject({
+    code: 'INVALID_ARGUMENTS',
+  })
+})
+
+test('contact.send reports a working task when a detached stream ends after WORKING', async () => {
+  const { channel, requests } = remote([working])
+  const { social } = await open(wire(), 'me', [person('bob')], { channels: [channel] })
+  expect(await tool(social, 'contact.send')({ to: 'bob', text: 'hi' })).toMatchObject({
+    status: 'working',
+    task: 't',
+  })
+  expect(requests).toHaveLength(1)
+})
+
+test('contact.send recovers a lost task receipt with an idempotent SendMessage', async () => {
+  const requests: any[] = []
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      requests.push(request)
+      if (request.method === 'SendStreamingMessage') return
+      const task = {
+        id: 't1',
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: 'a', parts: [{ text: 'recovered' }] }],
+      }
+      yield JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { task } })
+    },
+  }
+  const { social } = await open(wire(), 'me', [person('bob')], { channels: [channel] })
+  const reply = await tool(social, 'contact.send')({ to: 'bob', text: 'hi' })
+  expect(reply).toMatchObject({ status: 'completed', task: 't1', text: 'recovered' })
+  expect(requests.map((request) => request.method)).toEqual(['SendStreamingMessage', 'SendMessage'])
+  expect(requests[1]!.params.configuration).toEqual({ returnImmediately: true })
+  expect(requests[1]!.params.message.messageId).toBe(requests[0]!.params.message.messageId)
+})
+
+test('contact.send recovery also accepts a direct agent message', async () => {
+  const requests: any[] = []
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      requests.push(request)
+      if (request.method === 'SendStreamingMessage') return
+      const message = { messageId: 'd', role: 'ROLE_AGENT', parts: [{ text: 'direct recovered' }] }
+      yield JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { message } })
+    },
+  }
+  const { social } = await open(wire(), 'me', [person('bob')], { channels: [channel] })
+  expect(await tool(social, 'contact.send')({ to: 'bob', text: 'hi' })).toMatchObject({
+    status: 'completed',
+    text: 'direct recovered',
+  })
+  expect(requests).toHaveLength(2)
+})
+
+test('contact.send long-message wait timeout stops remaining chunks', async () => {
+  const { channel, requests } = remote('hang')
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    replyWaitMs: 5,
+  })
+  const reply = await tool(social, 'contact.send')({ to: 'bob', text: 'x'.repeat(5000) })
+  expect(reply).toMatchObject({ status: 'unknown', delivery: 'unconfirmed' })
+  expect(requests).toHaveLength(1)
+})
+
+test('contact.check returns structured receipt errors and failed OUTCOME_UNKNOWN states', async () => {
+  const notFound: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      yield JSON.stringify({
+        jsonrpc: '2.0',
+        id: request.id,
+        error: { code: -32001, message: 'Task not found' },
+      })
+    },
+  }
+  const first = await open(wire(), 'me', [person('bob')], { channels: [notFound] })
+  expect(await tool(first.social, 'contact.check')({ to: 'bob', task: 't' })).toEqual({
+    ok: false,
+    error: {
+      code: 'NOT_FOUND',
+      to: 'bob',
+      task: 't',
+      message: 'No task was found for this contact.',
+      hint: 'Use the task id returned by contact.send. If contact.send gave no task id, check contact.list and send again only if needed.',
+    },
+  })
+
+  const invalid: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      yield 'not json'
+      void request
+    },
+  }
+  const second = await open(wire(), 'me', [person('bob')], { channels: [invalid] })
+  expect(await tool(second.social, 'contact.check')({ to: 'bob', task: 't' })).toMatchObject({
+    ok: false,
+    error: { code: 'UNAVAILABLE', to: 'bob', task: 't', hint: expect.any(String) },
+  })
+
+  const hang = remote('hang').channel
+  const third = await open(wire(), 'me', [person('bob')], { channels: [hang], replyWaitMs: 5 })
+  expect(await tool(third.social, 'contact.check')({ to: 'bob', task: 't' })).toMatchObject({
+    ok: false,
+    error: { code: 'UNAVAILABLE', to: 'bob', task: 't' },
+  })
+  expect(await tool(third.social, 'contact.check')({ to: 'bob', task: '  ' })).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENTS', field: 'task', to: 'bob' },
+  })
+
+  const failed = remote([
+    {
+      id: 't',
+      status: {
+        state: 'TASK_STATE_FAILED',
+        message: {
+          messageId: 'm',
+          role: 'ROLE_AGENT',
+          parts: [{ text: 'OUTCOME_UNKNOWN: 任务回执不可用；消息可能已送达' }],
+        },
+      },
+    },
+  ])
+  const fourth = await open(wire(), 'me', [person('bob')], { channels: [failed.channel] })
+  expect(await tool(fourth.social, 'contact.check')({ to: 'bob', task: 't' })).toEqual({
+    from: 'BOB',
+    endToEnd: true,
+    status: 'failed',
+    task: 't',
+    text: 'OUTCOME_UNKNOWN: 任务回执不可用；消息可能已送达',
+  })
+})
+
+test('contact.send resolves ids, addresses, unique names, aliases and reports detailed errors', async () => {
+  const net = wire()
+  const pubkey = 'a'.repeat(64)
+  const human = 'b'.repeat(64)
+  const peer = person(pubkey, {
+    name: 'Frija 高手',
+    access: 'chat',
+    channel: 'wire',
+    aliases: ['org-member-1'],
+  })
+  const humanPerson = person(human, { name: 'Owner', kind: 'human', channel: 'wire' })
+  const { social } = await open(net, 'me', [peer, humanPerson])
+  await open(net, pubkey, [person('me')])
+  await open(net, human, [person('me')])
+  const send = tool(social, 'contact.send')
+  const check = tool(social, 'contact.check')
+  const list = await tool(social, 'contact.list')({})
+  expect(list).toEqual([
+    {
+      id: pubkey,
+      address: 'being:' + pubkey,
+      name: 'Frija 高手',
+      kind: 'agent',
+      endToEnd: true,
+      available: true,
+    },
+    {
+      id: human,
+      address: 'human:' + human,
+      name: 'Owner',
+      kind: 'human',
+      endToEnd: true,
+      available: true,
+    },
+  ])
+  for (const to of [
+    pubkey,
+    'being:' + pubkey,
+    'Frija 高手',
+    ' frija 高手 ',
+    'Ｆｒｉｊａ　高手',
+    'being:Frija 高手',
+    'being:org-member-1',
+    'org-member-1',
+    'human:' + human,
+    human,
+  ]) {
+    const reply = await send({ to, text: 'hello' })
+    expect(reply, to).toMatchObject({ status: 'completed', text: 're: hello' })
+  }
+  expect(await check({ to: 'Frija 高手', task: 'missing-task' })).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND', to: 'Frija 高手', task: 'missing-task' },
+  })
+  const unknown = await send({ to: 'Nobody', text: 'hello' })
+  expect(unknown).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND', to: 'Nobody', hint: expect.any(String) },
+  })
+  expect(unknown.error.candidates).toEqual([
+    { id: pubkey, address: 'being:' + pubkey, name: 'Frija 高手', kind: 'agent' },
+    { id: human, address: 'human:' + human, name: 'Owner', kind: 'human' },
+  ])
+  const invalid = await send({ to: '   ', text: 'hello' })
+  expect(invalid).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_TARGET', to: '   ', hint: expect.any(String) },
+  })
+  expect(await send({ to: undefined as any, text: 'hello' })).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_TARGET', to: 'undefined', hint: expect.any(String) },
+  })
+})
+
+test('contact.send reports ambiguous names with at most eight candidates', async () => {
+  const net = wire()
+  const people = Array.from({ length: 10 }, (_, index) =>
+    person('p' + index, { name: index < 2 ? 'Alex' : 'Other' + index, channel: 'wire' }),
+  )
+  const { social } = await open(net, 'me', people)
+  const reply = await tool(social, 'contact.send')({ to: 'Alex', text: 'hi' })
+  expect(reply).toMatchObject({
+    ok: false,
+    error: { code: 'AMBIGUOUS', to: 'Alex', hint: expect.any(String) },
+  })
+  expect(reply.error.candidates).toHaveLength(2)
+  expect(reply.error.candidates.map((c: any) => c.id)).toEqual(['p0', 'p1'])
+  const many = Array.from({ length: 10 }, (_, index) =>
+    person('q' + index, { name: 'Person ' + index, channel: 'wire', aliases: ['shared'] }),
+  )
+  const second = await open(wire(), 'me', many)
+  const shared = await tool(second.social, 'contact.send')({ to: 'shared', text: 'hi' })
+  expect(shared.error.code).toBe('AMBIGUOUS')
+  expect(shared.error.candidates).toHaveLength(8)
+})
+
+
+test('contact.list and recipient resolve prefixed, URL and outbound targets', async () => {
+  const net = wire()
+  const { social } = await open(net, 'me', [
+    person('being:legacy', { name: 'Legacy', channel: 'wire' }),
+    person('https://agent.example/a', { name: 'Web', channel: 'web', plaintext: true }),
+  ])
+  expect(await tool(social, 'contact.list')({})).toEqual([
+    { id: 'being:legacy', address: 'being:legacy', name: 'Legacy', kind: 'agent', endToEnd: true, available: true },
+    { id: 'https://agent.example/a', address: 'https://agent.example/a', name: 'Web', kind: 'agent', endToEnd: false, available: false },
+  ])
+  const hex = 'c'.repeat(64)
+  const addresses: string[] = []
+  const { social: outbound } = await open(wire(), 'me', [person('other', { channel: 'wire' })], {
+    outbound: (address) => {
+      addresses.push(address)
+      if (address === 'being:remote' || address === 'being:' + hex || address === 'human:' + hex || address === 'https://agent.example/b' || address === 'destination-1')
+        return person('target', { name: 'Target', channel: 'wire' })
+    },
+  })
+  expect(outbound.recipient('BEING:remote')).toEqual({ name: 'Target', endToEnd: true })
+  expect(addresses).toEqual(['BEING:remote', 'being:remote'])
+  addresses.length = 0
+  expect(outbound.recipient(hex)).toEqual({ name: 'Target', endToEnd: true })
+  expect(addresses).toEqual(['being:' + hex])
+  addresses.length = 0
+  const { social: humanOutbound } = await open(wire(), 'me', [person('other', { channel: 'wire' })], {
+    outbound: (address) => {
+      addresses.push(address)
+      if (address === 'human:' + hex) return person('target', { name: 'Target', channel: 'wire' })
+    },
+  })
+  expect(humanOutbound.recipient(hex)).toEqual({ name: 'Target', endToEnd: true })
+  expect(addresses).toEqual(['being:' + hex, 'human:' + hex])
+  expect(outbound.recipient('https://agent.example/b')).toEqual({ name: 'Target', endToEnd: true })
+  expect(outbound.recipient('destination-1')).toEqual({ name: 'Target', endToEnd: true })
+  const { social: bare } = await open(wire(), 'me', [person('other', { channel: 'wire' }), person('D'.repeat(64), { channel: 'wire' })])
+  expect(bare.recipient(hex)).toBeUndefined()
+  expect(bare.recipient('destination-1')).toBeUndefined()
+  expect(bare.recipient('https://agent.example/b')).toBeUndefined()
+  expect(bare.recipient('d'.repeat(64))).toEqual({ name: 'D'.repeat(64).toUpperCase(), endToEnd: true })
+})
+
+test('contact.check resolves unique names and reports target and blank task errors', async () => {
+  const net = wire()
+  const { social } = await open(net, 'me', [person('bob', { name: 'Bob', channel: 'wire' })])
+  expect(await tool(social, 'contact.check')({ to: 'Nobody', task: 't' })).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND', to: 'Nobody', hint: expect.any(String) },
+  })
+  expect(await tool(social, 'contact.check')({ to: 'Bob', task: '  ' })).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENTS', to: 'Bob', field: 'task' },
+  })
+  expect(await tool(social, 'contact.check')({ to: 'Bob', task: undefined as any })).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENTS', to: 'Bob', field: 'task' },
+  })
+  const hang = remote('hang').channel
+  const { social: waiting } = await open(wire(), 'me', [person('bob', { name: 'Bob' })], {
+    channels: [hang],
+    replyWaitMs: 60000,
+  })
+  const controller = new AbortController()
+  const pending = tool(waiting, 'contact.check')({ to: 'Bob', task: 'missing' }, { signal: controller.signal })
+  await settle()
+  controller.abort(Error('GONE'))
+  await expect(pending).rejects.toThrow('GONE')
+})
+
+test('contact.send long messages mark combined replies truncated', async () => {
+  const requests: any[] = []
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      requests.push(request)
+      const task = {
+        id: 't' + requests.length,
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: 'a', parts: [{ text: 'y'.repeat(5000) }] }],
+      }
+      yield JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { task } })
+    },
+  }
+  const { social } = await open(wire(), 'me', [person('bob')], { channels: [channel] })
+  const reply = await tool(social, 'contact.send')({ to: 'bob', text: 'x'.repeat(5000) })
+  expect(reply).toMatchObject({ status: 'completed', truncated: true })
+  expect(reply.text).toHaveLength(8192)
 })

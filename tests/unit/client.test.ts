@@ -88,8 +88,8 @@ test('opens one CLI identity and forwards native events and memory without addin
   })
   expect(p.viewing('one')).toBe(true)
   const body = JSON.parse(String(transport.mock.calls[0]![1]!.body))
-  expect(body.tools.map((t: any) => t.function.name)).toEqual(
-    p.tools.map((n) => n.replace('.', '_')),
+  expect(body.tools.map((t: any) => t.function.name).sort()).toEqual(
+    p.tools.map((n) => n.replace('.', '_')).sort(),
   )
   expect(emit.mock.calls.map(([e]) => e.type)).toEqual([
     'thinking',
@@ -280,8 +280,8 @@ test('the CLI and owner client respect the same host opt-outs', async () => {
     transport.mockResolvedValueOnce(answer())
     await p.send('one', 'hello', vi.fn(), signal)
     expect(
-      JSON.parse(String(transport.mock.calls[0]![1]!.body)).tools.map((t: any) => t.function.name),
-    ).toEqual(p.tools.map((n) => n.replace('.', '_')))
+      JSON.parse(String(transport.mock.calls[0]![1]!.body)).tools.map((t: any) => t.function.name).sort(),
+    ).toEqual(p.tools.map((n) => n.replace('.', '_')).sort())
   }
 })
 test('while approval is pending another call cannot replace the session or its outstanding decision', async () => {

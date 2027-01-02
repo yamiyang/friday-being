@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClient } from '@kinyo/harness/a2a'
@@ -634,4 +635,144 @@ test('A2A peer uses the same Being memo store with session isolation and the hig
     being: 'River', scope: 'session', session_id: peerSession,
   })
   void peerMemo
+})
+
+const localPeer: Person = {
+  id: 'local-peer',
+  name: 'Local Peer',
+  kind: 'agent',
+  channel: 'wire',
+  access: 'chat',
+  local: true,
+}
+
+test('same-owner local Being peers borrow the Body under the Being local policy', async () => {
+  const { library, being, transport, options, hear, authorize } = setup()
+  library.bodies.transfer('River', 'private')
+  await being.connect({ ...options, contacts: () => [boss, localPeer] })
+  transport.mockResolvedValueOnce(read()).mockResolvedValueOnce(text('read'))
+  expect(await hear('local-peer', 'read the plan')).toEqual({
+    state: 'TASK_STATE_COMPLETED',
+    text: 'read',
+  })
+  for (const name of [
+    'fs_read',
+    'fs_write',
+    'fs_edit',
+    'fs_apply_patch',
+    'fs_grep',
+    'fs_glob',
+    'fs_list',
+    'sandbox_exec',
+  ])
+    expect(seen(transport, 0), name).toContain(name)
+  expect(seen(transport, 1)).toContain('the plan')
+  expect(authorize).not.toHaveBeenCalled()
+})
+
+test('local peers without an explicit policy, none policy or an expired lease get no Body', async () => {
+  for (const policy of [undefined, 'none'] as const) {
+    const { library, being, transport, options, hear } = setup()
+    if (policy) library.bodies.transfer('River', policy)
+    await being.connect({ ...options, contacts: () => [boss, localPeer] })
+    transport.mockResolvedValueOnce(text('no tools'))
+    expect(await hear('local-peer', 'hi')).toEqual({
+      state: 'TASK_STATE_COMPLETED',
+      text: 'no tools',
+    })
+    expect(seen(transport, 0)).not.toContain('fs_read')
+    expect(seen(transport, 0)).not.toContain('sandbox_exec')
+  }
+  const { root, library, being, transport, options, hear } = setup()
+  library.bodies.transfer('River', 'borrowed', 1)
+  const file = join(
+    root,
+    '.friday',
+    'local-body',
+    createHash('sha256').update(JSON.stringify('River')).digest('hex') + '.json',
+  )
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  writeFileSync(file, JSON.stringify({ ...saved, expiresAt: 1 }))
+  await being.connect({ ...options, contacts: () => [boss, localPeer] })
+  transport.mockResolvedValueOnce(text('expired'))
+  expect(await hear('local-peer', 'hi')).toEqual({
+    state: 'TASK_STATE_COMPLETED',
+    text: 'expired',
+  })
+  expect(seen(transport, 0)).not.toContain('fs_read')
+})
+
+test('a revoked local policy removes Body tools on the next turn', async () => {
+  const { library, being, transport, options, hear } = setup()
+  library.bodies.transfer('River', 'private')
+  await being.connect({ ...options, contacts: () => [boss, localPeer] })
+  transport.mockResolvedValueOnce(read()).mockResolvedValueOnce(text('first'))
+  expect((await hear('local-peer', 'read')).text).toBe('first')
+  expect(seen(transport, 0)).toContain('fs_read')
+  library.bodies.transfer('River', 'none')
+  transport.mockResolvedValueOnce(text('second'))
+  expect((await hear('local-peer', 'again')).text).toBe('second')
+  expect(seen(transport, 2)).not.toContain('fs_read')
+})
+
+test('local peer Body policy is isolated per Being and never lent to remote chat contacts', async () => {
+  const { root, library, being, transport, options, hear } = setup()
+  library.bodies.transfer('River', 'private')
+  await being.connect({ ...options, contacts: () => [boss, { ...bob, access: 'chat' }] })
+  transport.mockResolvedValueOnce(text('remote'))
+  expect((await hear('bob', 'hi')).text).toBe('remote')
+  expect(seen(transport, 0)).not.toContain('fs_read')
+
+  const novaTransport = vi.fn<typeof fetch>()
+  const nova = library.open(
+    { ...identity, name: 'Nova' },
+    { ...model, transport: novaTransport, stream: false },
+  )
+  let novaPort!: ChannelPort
+  const novaOptions: ConnectOptions = {
+    ...options,
+    self: 'nova',
+    contacts: () => [boss, localPeer],
+    channels: [
+      {
+        ...options.channels[0]!,
+        start(own) {
+          novaPort = own
+          return () => {}
+        },
+      },
+    ],
+  }
+  await nova.connect(novaOptions)
+  const client = createClient(async function* (body) {
+    const reply = await novaPort.receive('local-peer', body, '1.0')
+    yield reply as string
+  })
+  novaTransport.mockResolvedValueOnce(text('isolated'))
+  const { task } = await client.send({
+    message: { messageId: 'nova-1', role: 'ROLE_USER', parts: [{ text: 'hi' }] },
+  })
+  let current = task!
+  while (current.status.state !== 'TASK_STATE_COMPLETED') {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    current = await client.get(current.id)
+  }
+  expect(String(novaTransport.mock.calls[0]![1]!.body)).not.toContain('fs_read')
+  expect(existsSync(join(root, '.friday', 'local-body'))).toBe(true)
+})
+
+
+test('an invalid local policy never breaks a local peer turn', async () => {
+  const { root, being, transport, options, hear } = setup()
+  const dir = join(root, '.friday', 'local-body')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, createHash('sha256').update(JSON.stringify('River')).digest('hex') + '.json')
+  writeFileSync(file, '{')
+  await being.connect({ ...options, contacts: () => [boss, localPeer] })
+  transport.mockResolvedValueOnce(text('still works'))
+  expect(await hear('local-peer', 'hi')).toEqual({
+    state: 'TASK_STATE_COMPLETED',
+    text: 'still works',
+  })
+  expect(seen(transport, 0)).not.toContain('fs_read')
 })
