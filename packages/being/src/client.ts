@@ -18,12 +18,13 @@ import { runtimeClient, ensureRuntime } from './ipc.js'
 import type { BodyAccess, Display } from './index.js'
 import { durableTasks } from './tasks.js'
 import { groupToolsFromEnv, type GroupTransport } from './group.js'
-import { text } from './store.js'
+import { digest, text } from './store.js'
 import {
   openSessions,
   conversationMeta,
   type SessionSummary,
   type SessionMessage,
+  type Thread,
 } from './conversations.js'
 import {
   parseConsent,
@@ -63,6 +64,18 @@ export type {
 } from './conversations.js'
 export { webChannel, type WebChannel, type WebOptions, type WebPeer } from './web.js'
 export { parseConsent, type Consent } from '@kinyo/harness'
+
+export type Lane = {
+  tail: Promise<unknown>
+  current?: {
+    label: string
+    session?: string
+    turn?: string
+    startedAt: number
+    abort?: () => void
+  } | null
+  queued?: number
+}
 
 export interface ConnectOptions
   extends Pick<
@@ -132,9 +145,10 @@ export function openLibrary(
   home: string,
   env: NodeJS.ProcessEnv,
   cwd = resolve('.'),
-  sharedLane?: { tail: Promise<unknown> },
+  sharedLane?: Lane,
   providers?: readonly PlanProvider[],
   keychain?: Keychain | null,
+  wake?: (name: string, session: string, thread: Thread, text: string) => void,
 ) {
   const root = join(home, '.friday', 'being')
   mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -226,6 +240,7 @@ export function openLibrary(
         groupTransport ?? transport,
         trace,
         memo,
+        wake && ((session, thread, text) => wake(identity.name, session, thread, text)),
       )
     },
     memo,
@@ -302,6 +317,29 @@ export function explainError(code: string, request: string, acted = false) {
 // Tools without side effects. Anything else may have changed something when a turn fails.
 const reads = new Set(['fs.read', 'fs.grep', 'fs.glob', 'fs.list', 'memory.read', 'introspect', 'context.recall'])
 
+function abortable<T>(work: Promise<T>, signal: AbortSignal, reason: () => Error): Promise<T> {
+  if (signal.aborted) {
+    work.catch(() => {})
+    return Promise.reject(reason())
+  }
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => {
+      signal.removeEventListener('abort', stop)
+      reject(reason())
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', stop)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', stop)
+        reject(error)
+      },
+    )
+  })
+}
 function hasLocalPolicy(home: string, being: string) {
   const file = join(
     home,
@@ -323,13 +361,15 @@ function connectBeing(
   lend: (verify: VerifyOwner) => BodyTransfers,
   policyHome: string,
   mode?: string,
-  lane = { tail: Promise.resolve() as Promise<unknown> },
+  lane: Lane = { tail: Promise.resolve() as Promise<unknown> },
   plan?: () => ModelProvider | undefined,
   groupWire?: CompatibleOptions['transport'],
   trace?: (type: string, data: Record<string, unknown>) => void,
   memo?: MemoStore,
+  wake?: (session: string, thread: Thread, text: string) => void,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
+  const record = trace ?? (() => {})
   const configuration = () => defaults()
   const configured = (): ModelProvider | undefined => {
     const config = configuration()
@@ -351,7 +391,7 @@ function connectBeing(
     },
   }
   const pluginTools: ToolProvider[] = [
-    memoTools(memo!, identity.name, (type, data) => trace?.(type, data)),
+    memoTools(memo!, identity.name, (type, data) => record(type, data)),
   ]
   const person = openPersonal(db, identity, env, bodies, Date.now, reviewer, mode, pluginTools, memo)
   if (groupWire) {
@@ -364,7 +404,7 @@ function connectBeing(
       { id: identity.name, name: identity.name },
       groupTransport,
       person.sessions,
-      trace,
+      record,
     )
     if (groupTools) pluginTools.push(groupTools)
   }
@@ -428,13 +468,44 @@ function connectBeing(
   }
   // The owner and the contacts share one Being, so their turns run one after another.
   let own = false
-  let guest = false
-  function alone<T>(work: () => Promise<T>): Promise<T> {
-    const result = lane.tail.then(work)
+  let guest = 0
+  function alone<T>(
+    work: () => Promise<T>,
+    info: { label: string; session?: string; turn?: string },
+    abort?: () => void,
+  ): Promise<T> {
+    lane.queued = (lane.queued ?? 0) + 1
+    const start = () => {
+      lane.queued = Math.max(0, lane.queued! - 1)
+      const current = { ...info, startedAt: Date.now(), abort }
+      lane.current = current
+      return Promise.resolve()
+        .then(work)
+        .finally(() => {
+          if (lane.current === current) lane.current = null
+        })
+    }
+    const result = lane.tail.then(start)
     lane.tail = result.catch(() => {})
     return result
   }
-  const busy = () => own || (!guest && person.balance().pending !== null)
+  function clearPending() {
+    try {
+      person.abandonPending()
+    } catch {
+      // The turn may already be draining or reconciled.
+    }
+  }
+  function resetLane(reason: string) {
+    const abandoned = lane.current
+    abandoned?.abort?.()
+    lane.tail = Promise.resolve()
+    lane.current = null
+    lane.queued = 0
+    clearPending()
+    record('lane.reset', { reason, abandoned })
+  }
+  const busy = () => own || (guest === 0 && person.balance().pending !== null)
   let social: Social | undefined
   let disconnect: (() => Promise<void>) | undefined
   async function connect({
@@ -452,6 +523,14 @@ function connectBeing(
       return (await options.verify?.(signer!, challenge, signature)) === true
     })
     const bodyLink = person.link(bodies)
+    function threadContextFor(session: string) {
+      const projection = person.sessions.projection(session)
+      if (projection) {
+        const parentThread = person.sessions.thread(projection.thread_id)!
+        return { depth: parentThread.depth, chain: parentThread.chain }
+      }
+      return { depth: 0, chain: [] }
+    }
     let opened: Social | undefined
     async function close() {
       social = undefined
@@ -465,7 +544,7 @@ function connectBeing(
         ...options,
         guardian: owner,
         accept: (turn) => {
-          const speaker = turn.audience === 'peer' ? turn.contact : undefined
+          const speaker = turn.contact && (turn.audience === 'peer' || turn.thread) ? turn.contact : undefined
           const sender = speaker
             ? { id: speaker.id!, name: speaker.name, kind: speaker.kind }
             : { id: 'owner', name: 'Owner', kind: 'human' as const }
@@ -477,85 +556,269 @@ function connectBeing(
             text: turn.user,
             to: person.profile().name,
             parts: turn.parts,
+            ...(turn.thread && {
+              thread_id: turn.thread.thread_id,
+              from: turn.thread.from,
+              kind: turn.thread.kind,
+              visibility: turn.thread.visibility,
+            }),
           })
         },
-        session: (contact, principal, contextId, title, fallback) => {
+        session: (contact, principal, contextId, title, fallback, inbound) => {
+          const profile = person.profile()
+          const meta = conversationMeta(profile.name, contact.owner ? undefined : contact)
+          if (inbound?.parentSessionId && inbound.threadId) {
+            const originBeing = inbound.originBeing ?? contact.id
+            const localThread = person.sessions.thread(inbound.threadId)
+            if (
+              localThread &&
+              localThread.origin_session_id === inbound.parentSessionId &&
+              localThread.session === inbound.parentSessionId &&
+              localThread.origin_being === profile.name &&
+              localThread.peer_id === contact.id
+            )
+              return inbound.parentSessionId
+            if (
+              localThread &&
+              localThread.peer_id === contact.id &&
+              localThread.origin_being === originBeing &&
+              localThread.origin_session_id === inbound.parentSessionId
+            )
+              return localThread.session
+            const target = digest('a2a-projection', originBeing, inbound.parentSessionId, inbound.threadId)
+            person.sessions.ensure(target, {
+              ...meta,
+              title: title ?? fallback,
+              ...(inbound.purpose ? { goal: inbound.purpose } : {}),
+              parentSessionId: inbound.parentSessionId,
+              threadId: inbound.threadId,
+            })
+            person.sessions.upsertProjection(target, {
+              canonical_session_id: inbound.parentSessionId,
+              thread_id: inbound.threadId,
+              participant: profile.name,
+              origin_being: originBeing,
+            })
+            if (!person.sessions.thread(inbound.threadId))
+              person.sessions.createThread(target, {
+                thread_id: inbound.threadId,
+                peer_id: contact.id,
+                peer_name: contact.name,
+                title: title ?? fallback,
+                purpose: inbound.purpose ?? title ?? fallback,
+                origin_participants: [],
+                origin_last_message: '',
+                origin_actor: { kind: 'agent', id: originBeing, name: originBeing, principalId: 'owner' },
+                origin_being: originBeing,
+                origin_session_id: inbound.parentSessionId,
+                report_to: inbound.reportTo ?? inbound.parentSessionId,
+                parent_session_id: inbound.parentSessionId,
+                depth: inbound.depth ?? 1,
+                chain: inbound.chain ?? [originBeing],
+              })
+            return target
+          }
           const session = person.sessions.a2a(principal, contextId, contact.access)
-          const meta = conversationMeta(person.profile().name, contact.owner ? undefined : contact)
-          person.sessions.ensure(session, { ...meta, title: title ?? fallback })
+          person.sessions.ensure(session, {
+            ...meta,
+            title: title ?? fallback,
+            ...(inbound?.purpose ? { goal: inbound.purpose } : {}),
+          })
           if (title) person.sessions.rename(session, title)
           return session
         },
         sessionTitle: (contact, contextId) =>
           person.sessions.get(person.sessions.a2a(contact.id, contextId, contact.access))?.title,
-        sent: (contact, contextId, title, text) => {
-          const session = person.sessions.a2a(contact.id, contextId, contact.access)
-          const meta = conversationMeta(person.profile().name, contact)
-          person.sessions.ensure(session, { ...meta, title })
-          person.sessions.rename(session, title)
-          person.sessions.record(session, {
-            senderId: person.profile().name,
-            senderName: person.profile().name,
+        sessionPurpose: (contact, contextId) =>
+          person.sessions.get(person.sessions.a2a(contact.id, contextId, contact.access))?.goal,
+        sent: (contact, _contextId, _title, text, meta) => {
+          const thread = meta.thread!
+          const profile = person.profile()
+          person.sessions.record(thread.session, {
+            senderId: profile.name,
+            senderName: profile.name,
             senderKind: 'agent',
             role: 'assistant',
             text,
             to: contact.id,
+            thread_id: thread.thread_id,
+            from: profile.name,
+            kind: 'a2a',
+            visibility: 'thread',
           })
         },
-        title: (session) => {
-          const title = person.sessions.get(session)!.title
-          return title === 'Owner' ? undefined : title
+        threadFor: (session, peer, threadId) =>
+          person.sessions.findThread(session, peer.id, threadId),
+        threadCreate: (session, { peer, title, purpose }) => {
+          const profile = person.profile()
+          const summary = person.sessions.get(session)!
+          const context = threadContextFor(session)
+          const depth = context.depth + 1
+          const chain = [...context.chain, profile.name]
+          const origin_last_message = [...summary.lastMessage].slice(0, 500).join('')
+          return person.sessions.createThread(session, {
+            peer_id: peer.id,
+            peer_name: peer.name,
+            title,
+            purpose,
+            origin_participants: summary.participants,
+            origin_last_message,
+            origin_actor: {
+              kind: 'agent',
+              id: profile.name,
+              name: profile.name,
+              principalId: 'owner',
+            },
+            origin_being: profile.name,
+            report_to: session,
+            parent_session_id: session,
+            depth,
+            chain,
+          })
+        },
+        threadUpdate: (session, threadId, patch) =>
+          person.sessions.updateThread(session, threadId, patch),
+        threadClose: (session, threadId) => person.sessions.closeThread(session, threadId),
+        threadList: (session) => person.sessions.threads(session),
+        threadContext: (session) => threadContextFor(session),
+        contactSessions: (contact) => {
+          const profile = person.profile()
+          return person.sessions.createdThreads(profile.name, contact.id).map((thread) => ({
+            projection_id: digest('a2a-projection', profile.name, thread.origin_session_id, thread.thread_id),
+            thread_id: thread.thread_id,
+            title: thread.title,
+            purpose: thread.purpose,
+            last_message: thread.last_message!,
+            status: thread.status,
+            origin_session_id: thread.origin_session_id,
+            peer: { id: thread.peer_id, name: thread.peer_name },
+            updated_at: thread.updated_at,
+          }))
+        },
+        projectionThread: (_session, peer, projectionId) => {
+          const profile = person.profile()
+          return person.sessions
+            .createdThreads(profile.name, peer.id)
+            .find(
+              (thread) =>
+                digest('a2a-projection', profile.name, thread.origin_session_id, thread.thread_id) ===
+                projectionId,
+            )
+        },
+        threadReply: (thread, contact, text, info) => {
+          const profile = person.profile()
+          const session = thread.session
+          const summary = person.sessions.get(session)!
+          person.sessions.record(session, {
+            senderId: contact.id,
+            senderName: contact.name,
+            senderKind: contact.kind,
+            role: 'user',
+            text,
+            to: profile.name,
+            thread_id: thread.thread_id,
+            from: contact.id,
+            kind: 'a2a',
+            visibility: 'thread',
+          })
+          const current = person.sessions.thread(thread.thread_id)
+          const updated =
+            current && current.status !== 'closed'
+              ? person.sessions.updateThread(session, thread.thread_id, {
+                  status: 'open',
+                  ...(info.taskId && { task_id: info.taskId }),
+                })
+              : current
+          if (info.late && updated && updated.status !== 'closed' && summary.status !== 'stopped')
+            wake?.(session, updated, text)
         },
         tasks: durableTasks(db, space, Date.now),
         now: Date.now,
-        respond: (turn, access, signal) =>
-          alone(async () => {
-            guest = true
-            let timer: ReturnType<typeof setTimeout> | undefined
+        ...(env.FRIDAY_BEING_LATE_POLL_MS !== undefined && {
+          latePollMs: Number(env.FRIDAY_BEING_LATE_POLL_MS),
+        }),
+        ...(env.FRIDAY_BEING_REPLY_WAIT_MS !== undefined && {
+          replyWaitMs: Number(env.FRIDAY_BEING_REPLY_WAIT_MS),
+        }),
+        respond: (turn, access, signal) => {
+          const timeoutMs = Number(env.FRIDAY_BEING_A2A_TIMEOUT_MS ?? 120000)
+          const controller = new AbortController()
+          let timedOut = false
+          const timer = setTimeout(() => {
+            timedOut = true
+            controller.abort()
+          }, timeoutMs)
+          const stop = AbortSignal.any([signal, controller.signal])
+          const reason = () => Error(timedOut ? 'A2A_TIMEOUT' : 'A2A_CANCELED')
+          const info = { label: 'a2a', session: turn.session, turn: turn.event }
+          let started = false
+          record('a2a.respond', {
+            event: 'queued',
+            session: turn.session,
+            turn: turn.event,
+            lane: lane.current,
+            guest,
+            queued: lane.queued,
+          })
+          const queued = alone(async () => {
+            if (stop.aborted) throw reason()
+            started = true
+            guest++
             try {
+              record('a2a.respond', {
+                event: 'start',
+                session: turn.session,
+                turn: turn.event,
+                timeoutMs,
+              })
               if (turn.audience === 'owner' && ownerTools)
                 access = { ...access, tools: [...access.tools!, ...ownerTools()] }
+              if (turn.audience === 'owner' && access && !access.grant) {
+                const ownerAccess = person.access(turn.session, access.review)
+                access = { ...(ownerAccess ?? {}), review: access.review, tools: access.tools }
+              }
               const provider = configured()
               if (!provider) throw Error('MISSING_PROVIDER')
-              const controller = new AbortController()
-              let timedOut = false
-              const timeoutMs = Number(env.FRIDAY_BEING_A2A_TIMEOUT_MS ?? 120000)
-              timer = setTimeout(() => {
-                timedOut = true
-                controller.abort()
-              }, timeoutMs)
-              const stop = AbortSignal.any([signal, controller.signal])
               const sending = person.send({ ...turn, domain }, provider, stop, access)
               let result
               try {
-                result = await Promise.race([
-                  sending,
-                  new Promise<never>((_, reject) => {
-                    stop.addEventListener(
-                      'abort',
-                      () => reject(Error(timedOut ? 'A2A_TIMEOUT' : 'A2A_CANCELED')),
-                      { once: true },
-                    )
-                  }),
-                ])
+                result = await abortable(sending, stop, reason)
               } catch (error) {
-                const cleanup = () => {
-                  try {
-                    person.reconcile(String(person.balance().pending), 0)
-                  } catch {
-                    // The turn may already be draining or reconciled.
-                  }
-                }
-                void sending.then(cleanup, cleanup)
+                clearPending()
+                void sending.then(clearPending, clearPending)
                 throw error
               }
               if (result.status === 'unsettled') person.hold(result.event)
               return result
             } finally {
-              clearTimeout(timer)
-              guest = false
+              guest--
+              record('a2a.respond', {
+                event: 'end',
+                session: turn.session,
+                turn: turn.event,
+                guest,
+                timedOut,
+              })
             }
-          }),
+          }, info)
+          return abortable(queued, stop, reason)
+            .catch((error) => {
+              if (!started && timedOut) resetLane('a2a-timeout')
+              else if (!started) lane.queued = Math.max(0, lane.queued! - 1)
+              throw error
+            })
+            .finally(() => {
+              clearTimeout(timer)
+              record('a2a.respond', {
+                event: 'done',
+                session: turn.session,
+                turn: turn.event,
+                guest,
+                aborted: stop.aborted,
+                timedOut,
+              })
+            })
+        },
         body(contact, session) {
           const localPeer =
             contact.local === true && contact.kind === 'agent' && contact.channel !== 'web'
@@ -589,7 +852,8 @@ function connectBeing(
     emit: (event: Event) => void,
     signal: AbortSignal,
     event: string = randomUUID(),
-    channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined = social,
+    channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> &
+      Partial<Pick<Social, 'contacts'>> | undefined = social,
     plugins: readonly ToolProvider[] = [],
     attachments?: readonly ImageAttachment[],
     recordUser = true,
@@ -601,22 +865,27 @@ function connectBeing(
     if (busy())
       return { type: 'error', code: 'BUSY', text: explainError('BUSY', user)!, retry: true }
     own = true
+    const laneAbort = new AbortController()
+    const stop = AbortSignal.any([signal, laneAbort.signal])
     try {
-      return await alone(() =>
-        run(
-          session,
-          user,
-          emit,
-          signal,
-          event,
-          channel,
-          plugins,
-          driver,
-          attachments,
-          recordUser,
-          replyTo,
-          focus,
-        ),
+      return await alone(
+        () =>
+          run(
+            session,
+            user,
+            emit,
+            stop,
+            event,
+            channel,
+            plugins,
+            driver,
+            attachments,
+            recordUser,
+            replyTo,
+            focus,
+          ),
+        { label: 'owner', session, turn: event },
+        () => laneAbort.abort(),
       )
     } finally {
       own = false
@@ -628,7 +897,8 @@ function connectBeing(
     emit: (event: Event) => void,
     signal: AbortSignal,
     event: string,
-    channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined,
+    channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> &
+      Partial<Pick<Social, 'contacts'>> | undefined,
     plugins: readonly ToolProvider[],
     provider: ModelProvider,
     attachments?: readonly ImageAttachment[],
@@ -719,8 +989,17 @@ function connectBeing(
           )
     }
     const review: BodyAccess['review'] = async ({ name, args }, over) => {
-      if (name === 'contact.send' && !over.aborted && channel?.canSendDirectly?.(args.to!))
-        return true
+      if (name === 'contact.send' && !over.aborted) {
+        if (channel?.canSendDirectly?.(args.to!)) return true
+        const local = channel?.contacts?.().some(
+          (person) =>
+            person.local === true &&
+            (person.id === args.to ||
+              person.name === args.to ||
+              person.aliases?.includes(args.to!) === true),
+        )
+        if (local) return true
+      }
       return new Promise<boolean>((resolve) => {
         const cancel = () => finish(false)
         function finish(allow: boolean) {
@@ -808,7 +1087,18 @@ function connectBeing(
     },
     busy,
     get receiving() {
-      return guest
+      return guest > 0
+    },
+    get activity() {
+      return {
+        own,
+        guest,
+        receiving: guest > 0,
+        lane: lane.current
+          ? (({ abort: _abort, ...current }) => current)(lane.current)
+          : null,
+        queued: lane.queued ?? 0,
+      }
     },
     viewing: (session: string) => current === session,
   }
