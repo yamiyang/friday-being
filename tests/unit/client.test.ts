@@ -944,3 +944,36 @@ test('refuses memo link redirection', () => {
   symlinkSync(join(home, 'target'), join(dir, 'memo.sqlite'))
   expect(() => openLibrary(home, {})).toThrow('INVALID_BEING_PATH')
 })
+
+
+test('inspect exposes only this Being memo summary for session view and empty library returns []', () => {
+  const { library, connect } = fixture()
+  const p = connect()
+  expect(p.inspect('one')).toMatchObject({ memos: [], activeCount: 0, doneCount: 0 })
+  const active = library.memo.add('River', {
+    title: '可见任务', notes: '细节', priority: 1, due: '2027-01-02', tags: ['pinned'], sessionId: 'one',
+  })
+  library.memo.add('River', { title: '完成任务', status: 'done' })
+  library.memo.add('Nova', { title: '别的Being任务' })
+  const report = p.inspect('one')
+  expect(report.memos).toEqual([
+    {
+      id: active.id,
+      title: '可见任务',
+      notes: '细节',
+      status: 'todo',
+      priority: 1,
+      due: '2027-01-02',
+      tags: ['pinned'],
+      session_id: 'one',
+      updated_at: expect.any(Number),
+    },
+  ])
+  expect(report.activeCount).toBe(1)
+  expect(report.doneCount).toBe(1)
+  expect(JSON.stringify(report.memos)).not.toContain('别的Being任务')
+  expect(JSON.stringify(report.memos)).not.toContain('完成任务')
+  // Memo summary is separate from the public/session mood fields and never injected into state/life.
+  expect((report.state as Record<string, unknown>).memos).toBeUndefined()
+  expect((report.life as Record<string, unknown>).memos).toBeUndefined()
+})

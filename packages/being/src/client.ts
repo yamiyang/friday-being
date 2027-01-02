@@ -374,6 +374,7 @@ function connectBeing(
      JOIN notes b ON b.space=d.space AND b.revision=d.b WHERE d.space=?`,
       )
       .all(space)
+    const memoView = memo!.inspect(identity.name)
     return {
       at: Date.now(),
       state,
@@ -384,6 +385,9 @@ function connectBeing(
       recent,
       dreams,
       links,
+      memos: memoView.memos,
+      activeCount: memoView.activeCount,
+      doneCount: memoView.doneCount,
     }
   }
   function composerState(session?: string) {
