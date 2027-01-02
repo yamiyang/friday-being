@@ -12,6 +12,7 @@ import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
+import { memoTools, openMemoStore, type MemoStore } from './memo.js'
 import type { BodyAccess, Display } from './index.js'
 import { durableTasks } from './tasks.js'
 import { groupToolsFromEnv, type GroupTransport } from './group.js'
@@ -142,6 +143,11 @@ export function openLibrary(
   const db = new DatabaseSync(file)
   chmodSync(file, 0o600)
   db.exec('PRAGMA busy_timeout=3000')
+  const memoFile = join(root, 'memo.sqlite')
+  const memoInfo = lstatSync(memoFile, { throwIfNoEntry: false })
+  if (memoInfo && (!memoInfo.isFile() || memoInfo.nlink !== 1)) throw Error('INVALID_BEING_PATH')
+  const memo = openMemoStore(memoFile)
+  chmodSync(memoFile, 0o600)
   function list(): Identity[] {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='beings'").get())
       return []
@@ -216,12 +222,15 @@ export function openLibrary(
         () => accounts().provider(identity.name, transport ?? config?.transport),
         groupTransport ?? transport,
         trace,
+        memo,
       )
     },
+    memo,
     close: () => {
       for (const release of resources) void release()
       resources.clear()
       plans?.close()
+      memo.close()
       db.close()
     },
   }
@@ -295,6 +304,7 @@ function connectBeing(
   plan?: () => ModelProvider | undefined,
   groupWire?: CompatibleOptions['transport'],
   trace?: (type: string, data: Record<string, unknown>) => void,
+  memo?: MemoStore,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const configuration = () => defaults()
@@ -317,8 +327,10 @@ function connectBeing(
       }
     },
   }
-  const pluginTools: ToolProvider[] = []
-  const person = openPersonal(db, identity, env, bodies, Date.now, reviewer, mode, pluginTools)
+  const pluginTools: ToolProvider[] = [
+    memoTools(memo!, identity.name, (type, data) => trace?.(type, data)),
+  ]
+  const person = openPersonal(db, identity, env, bodies, Date.now, reviewer, mode, pluginTools, memo)
   if (groupWire) {
     const groupTransport: GroupTransport = async (url, init) => {
       const response = await groupWire(url, init)
@@ -730,7 +742,11 @@ function connectBeing(
   }
   return {
     get tools() {
-      return [...person.tools(), ...(social?.tools.tools.map(({ name }) => name) ?? [])]
+      return [
+        ...person.tools(),
+        ...pluginTools.flatMap((provider) => provider.tools.map(({ name }) => name)),
+        ...(social?.tools.tools.map(({ name }) => name) ?? []),
+      ]
     },
     restrictions: workspaceRestrictions(env, mode),
     get channel() {

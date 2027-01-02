@@ -585,3 +585,29 @@ test('A2A cancelled guest turn publishes explicit canceled state and releases gu
   await new Promise((resolve) => setTimeout(resolve, 30))
   expect(being.busy()).toBe(false)
 })
+
+
+test('A2A peer uses the same Being memo store and sees the high-priority memo prompt', async () => {
+  const { being, library, transport, options, hear } = setup({ FRIDAY_BEING_BODY: 'none' }, true)
+  await being.connect(options)
+  const ownerMemo = library.memo.add('River', { title: '主人任务', priority: 1, sessionId: 'owner-session' })
+  transport
+    .mockResolvedValueOnce(
+      tool({
+        name: 'memo_add',
+        args: {
+          title: 'peer任务', notes: '', status: '', priority: '', due: '', tags: '', links: '', session_id: '',
+        },
+      }),
+    )
+    .mockResolvedValueOnce(text('peer saved'))
+  expect(await hear('bob', '帮我记一下')).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'peer saved' })
+  const memos = library.memo.list('River')
+  expect(memos.map((memo) => memo.title)).toEqual(expect.arrayContaining(['主人任务', 'peer任务']))
+  expect(library.memo.get('River', ownerMemo.id)?.title).toBe('主人任务')
+  const bodies = transport.mock.calls.map((call) => String(call[1]!.body)).join('\n')
+  expect(bodies).toContain('MEMO POLICY (HIGH PRIORITY')
+  expect(bodies).toContain('主人任务')
+  // The peer-created memo is stored under the same Being, not a separate contact namespace.
+  expect(memos.find((memo) => memo.title === 'peer任务')?.being).toBe('River')
+})

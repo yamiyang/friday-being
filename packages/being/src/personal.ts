@@ -8,6 +8,7 @@ import {
   type ToolProvider,
 } from '@kinyo/harness'
 import { UNLIMITED_STEPS, openBeing, type BodyAccess, type Identity } from './index.js'
+import type { MemoStore } from './memo.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
 
 export function workspaceRestrictions(env: NodeJS.ProcessEnv, mode?: string) {
@@ -54,6 +55,7 @@ export function openPersonal(
   reviewer?: ModelProvider,
   mode?: string,
   tools?: readonly ToolProvider[],
+  memo?: MemoStore,
 ) {
   const scope = { tenant: 'local', owner: 'self', id: identity.name }
   const person = openBeing(db, {
@@ -69,6 +71,7 @@ export function openPersonal(
     learnFromOwner: true,
     critic: { provider: reviewer, dailyTokens: Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192) },
     tools,
+    memo,
   })
   const recipient = { tenant: scope.tenant, workspace: 'cwd', principal: person.principal }
   const body =

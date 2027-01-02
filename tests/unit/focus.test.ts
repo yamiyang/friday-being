@@ -14,6 +14,7 @@ import {
 } from '../../packages/being/src/focus.js'
 import { openBeing } from '../../packages/being/src/index.js'
 import { script } from '../script.js'
+import type { Memo } from '../../packages/being/src/memo.js'
 
 const item = (over: Partial<PendingItem> = {}): PendingItem => ({
   session: 's1',
@@ -524,4 +525,149 @@ test('scheduled wakes wait until nextCheckAt and reuse cached focus', async () =
   expect(await wake.wake()).toEqual({ woke: true, sessions: ['g'], urgent: [] })
   expect(run).toHaveBeenCalledOnce()
   expect(provider).toHaveBeenCalledOnce()
+})
+
+
+const memo = (over: Partial<Memo> = {}): Memo => ({
+  id: 'm1',
+  being: 'Rio',
+  title: '会议准备',
+  notes: '',
+  status: 'todo',
+  priority: 2,
+  due: null,
+  tags: [],
+  links: [],
+  session_id: null,
+  created_at: 1,
+  updated_at: 1,
+  completed_at: null,
+  ...over,
+})
+
+test('active memos are injected into matching focus slices and globalNotes, excluding done/archived', () => {
+  const pending = [item({ session: 'group:g1', kind: 'group' })]
+  const memos = [
+    memo({ id: 'm1', session_id: 'group:g1', title: '会议准备', tags: ['pinned'], due: '2027-01-03' }),
+    memo({ id: 'm2', session_id: 'other', title: '全局任务', status: 'doing' }),
+    memo({ id: 'm3', status: 'done', title: '完成' }),
+    memo({ id: 'm4', status: 'archived', title: '归档' }),
+    memo({ id: 'm5', title: '无会话任务' }),
+  ]
+  const focus = fallbackFocus(pending, { now: () => 100, ttlMs: 1000, memos })
+  expect(focus.fingerprint).toBe(pendingFingerprint(pending, memos))
+  expect(focus.fingerprint).not.toBe(pendingFingerprint(pending))
+  expect(focus.sessions[0]!.memories[0]).toContain('会议准备')
+  expect(focus.sessions[0]!.memories[0]).toContain('pinned')
+  expect(focus.globalNotes.join('\n')).toContain('全局任务')
+  expect(focus.globalNotes.join('\n')).toContain('无会话任务')
+  expect(JSON.stringify(focus)).not.toContain('完成')
+  expect(JSON.stringify(focus)).not.toContain('归档')
+
+  // Duplicate memo lines are not repeated; slice memories cap at 6 and globalNotes cap at 12.
+  const many = [
+    ...Array.from({ length: 9 }, (_, i) => memo({ id: 's' + i, title: 'slice' + i, session_id: 'group:g1' })),
+    ...Array.from({ length: 15 }, (_, i) => memo({ id: 'g' + i, title: 'global' + i })),
+    memo({ id: 's0', title: 'slice0', session_id: 'group:g1' }),
+    memo({ id: 's5', title: 'slice5', session_id: 'group:g1' }),
+    memo({ id: 'g0', title: 'global0' }),
+  ]
+  const capped = fallbackFocus(pending, { now: () => 100, memos: many })
+  expect(capped.sessions[0]!.memories).toHaveLength(6)
+  expect(capped.globalNotes).toHaveLength(12)
+})
+
+test('subconscious receives active memos and model focus still includes them deterministically', async () => {
+  const pending = [item({ session: 'group:g1', kind: 'group' })]
+  const memos = [
+    memo({ id: 'm1', session_id: 'group:g1', title: '会议准备', due: '2027-01-03' }),
+    memo({ id: 'm2', title: '全局任务', status: 'doing' }),
+    memo({ id: 'm3', title: '完成', status: 'done' }),
+  ]
+  let seen: any
+  const provider: ModelProvider = {
+    async *generate(input) {
+      seen = input
+      yield {
+        type: 'completed',
+        reply: {
+          kind: 'text',
+          text: JSON.stringify({
+            globalNotes: ['model note'],
+            defer: [],
+            sessions: [{ session: 'group:g1', priority: 1, summary: 's', suggestion: 'reply', memories: ['m'], pollAfterMs: 60000 }],
+          }),
+        },
+        usage: 1,
+      }
+    },
+  }
+  const focus = await subconscious({ provider, pending, memos, now: () => 1000, ttlMs: 5000 })
+  expect(seen.system).toContain('Active memos are high-priority commitments')
+  expect(JSON.stringify(seen.user)).toContain('会议准备')
+  expect(JSON.stringify(seen.user)).toContain('全局任务')
+  expect(JSON.stringify(seen.user)).not.toContain('完成')
+  expect(focus.sessions[0]!.memories[0]).toContain('会议准备')
+  expect(focus.globalNotes.join('\n')).toContain('全局任务')
+  expect(focus.globalNotes).toContain('model note')
+  expect(focus.fingerprint).toBe(pendingFingerprint(pending, memos))
+})
+
+test('changing a memo status invalidates cached focus and removes completed memos', async () => {
+  const db = new DatabaseSync(':memory:')
+  let now = 1000
+  const focus = openFocus(db, 'space', () => now)
+  const pending = [item({ session: 'g', kind: 'group', interest: 0.9 })]
+  const active = [memo({ id: 'm1', title: '要做的事', session_id: 'g' })]
+  let calls = 0
+  const provider: ModelProvider = {
+    async *generate() {
+      calls++
+      yield {
+        type: 'completed',
+        reply: {
+          kind: 'text',
+          text: JSON.stringify({
+            globalNotes: [],
+            defer: [],
+            sessions: [{ session: 'g', priority: 1, summary: 'later', suggestion: 'reply', memories: [], pollAfterMs: 60000 }],
+          }),
+        },
+        usage: 1,
+      }
+    },
+  }
+  const run = vi.fn(async () => 'ok')
+  const wake = createWake({
+    name: 'Friday',
+    pending: () => pending,
+    focus,
+    provider,
+    memos: active,
+    run,
+    now: () => now,
+    schedule: true,
+  })
+  await wake.wake()
+  expect(calls).toBe(1)
+  expect(focus.read()!.sessions[0]!.memories.join('\n')).toContain('要做的事')
+  // Same pending and memos reuse cache.
+  now = 61000
+  await wake.wake()
+  expect(calls).toBe(1)
+  // Completing the memo changes the fingerprint and rebuilds focus without it.
+  const completed = [{ ...active[0]!, status: 'done' as const }]
+  const wakeDone = createWake({
+    name: 'Friday',
+    pending: () => pending,
+    focus,
+    provider,
+    memos: completed,
+    run,
+    now: () => now,
+    schedule: true,
+  })
+  await wakeDone.wake()
+  expect(calls).toBe(2)
+  expect(focus.read()!.sessions[0]!.memories.join('\n')).not.toContain('要做的事')
 })

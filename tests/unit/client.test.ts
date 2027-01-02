@@ -439,6 +439,15 @@ test('an ended lease removes the workspace and keeps the conversation', async ()
     'session.list',
     'session.read',
     'session.members',
+    'memo.add',
+    'memo.list',
+    'memo.get',
+    'memo.update',
+    'memo.done',
+    'memo.archive',
+    'memo.restore',
+    'memo.remove',
+    'memo.search',
   ])
   expect(await p.send('one', 'still there?', vi.fn(), signal)).toMatchObject({ type: 'done' })
   const names = transport.mock.calls.map(([, i]) =>
@@ -574,7 +583,7 @@ const isSummary = (init?: RequestInit) => String(init!.body).includes('Write a h
 test('a long run of real tool results finishes, condensing history without showing the summary', async () => {
   const { home, library, connect, transport } = fixture({
     FRIDAY_BEING_CRITIC_TOKENS: '0',
-    FRIDAY_BEING_CONTEXT: '25576',
+    FRIDAY_BEING_CONTEXT: '40000',
   })
   connect()
   library.bodies.transfer('River', 'private')
@@ -924,4 +933,14 @@ test('the Critic uses the configured default destination', async () => {
   expect(bodies).toHaveLength(2)
   expect(JSON.parse(bodies[1]!).model).toBe('judge')
   expect(String(transport.mock.calls[1]![0])).toBe('https://default.invalid/v1/chat/completions')
+})
+
+
+test('refuses memo link redirection', () => {
+  const home = directory(),
+    dir = join(home, '.friday', 'being')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(home, 'target'), '')
+  symlinkSync(join(home, 'target'), join(dir, 'memo.sqlite'))
+  expect(() => openLibrary(home, {})).toThrow('INVALID_BEING_PATH')
 })

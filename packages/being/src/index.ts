@@ -54,6 +54,7 @@ export type {
   SessionMessage,
 } from './conversations.js'
 import { images } from './images.js'
+import { MEMO_POLICY, memoLine, type MemoStore } from './memo.js'
 export type { Identity, Observation, Note, OwnerScope, Allowance, View }
 
 export interface Options {
@@ -76,6 +77,8 @@ export interface Options {
   critic?: CriticOptions
   /** Host/plugin tools offered to every interactive turn. */
   tools?: readonly ToolProvider[]
+  /** Per-Being memo store; injects high-priority policy/active summary and enables memo tools. */
+  memo?: MemoStore
 }
 // Kept outside Turn so serialized chat input can never confer host authority.
 export interface BodyAccess {
@@ -146,6 +149,7 @@ export function openBeing(
     backgroundCompaction = true,
     turnTimeoutMs,
     tools = [],
+    memo,
   }: Options,
 ) {
   const unlimited = steps === UNLIMITED_STEPS
@@ -376,6 +380,25 @@ export function openBeing(
       setup() {
         return {
           contextProviders: [
+            ...(memo
+              ? [
+                  {
+                    name: 'memo',
+                    version: '1',
+                    provide() {
+                      const active = memo.active(scope.id, 12).map(memoLine)
+                      return [
+                        { id: 'memo.policy', content: MEMO_POLICY, required: true },
+                        {
+                          id: 'memo.active',
+                          content: active.length ? active.join('\n') : 'No active memos.',
+                          required: true,
+                        },
+                      ]
+                    },
+                  },
+                ]
+              : []),
             {
               name: 'memory',
               version: '2',

@@ -1,5 +1,5 @@
 import { expect, test, vi, onTestFinished } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -1328,4 +1328,109 @@ test('receiving A2A turn marks wake.busy with receiving source', async () => {
   })
   await vi.waitFor(() => expect(rt.channels.receiving('Rio')).toBe(false), { interval: 5 })
   expect(rt.recent('Rio').filter((entry) => entry.session === 'group:' + group.id)).toEqual([])
+})
+
+
+test('owner runtime injects high-priority memo policy/active summary and executes memo tools without approval, surviving restart', async () => {
+  const { dir, env, models, requests, transport, rt, seed } = setup({ manualClose: true })
+  await seed()
+  const memoFile = join(dir, '.friday', 'being', 'memo.sqlite')
+  expect(statSync(memoFile).mode & 0o777).toBe(0o600)
+  const memoDb = new DatabaseSync(memoFile)
+  try {
+    expect(memoDb.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
+  } finally {
+    memoDb.close()
+  }
+  const lib = client.openLibrary(dir, {}, dir)
+  lib.memo.add('Rio', { title: '已有任务', priority: 1, due: '2027-01-03', tags: ['pinned'], sessionId: 'desk' })
+  lib.close()
+  models.push(
+    tool('memo_add', {
+      title: '新任务', notes: '记下来', status: '', priority: '2', due: '', tags: 'work', links: '', session_id: '',
+    }),
+    answer('memo done'),
+  )
+  await rt.submit({ name: 'Rio', session: 'desk', id: 'owner-memo', identity, model, cwd: dir, message: '帮我记一下' })
+  const row = rt.recent('Rio').find((entry) => entry.id === 'owner-memo')!
+  expect(rt.read({ name: 'Rio', session: 'desk', id: 'owner-memo' }, 0)?.reply).toMatchObject({ type: 'done', output: 'memo done' })
+  expect(row.state).toBe('done')
+  const firstBodies = requests.join('\n')
+  expect(firstBodies).toContain('MEMO POLICY (HIGH PRIORITY')
+  expect(firstBodies).toContain('已有任务')
+  expect(firstBodies).toContain('memo:memo.policy')
+  const policyAt = firstBodies.indexOf('memo:memo.policy')
+  const directoryAt = firstBodies.indexOf('directory')
+  expect(directoryAt).toBeGreaterThan(policyAt)
+  expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'memo.add')?.data).toMatchObject({
+    title: '新任务',
+    being: 'Rio',
+    status: 'todo',
+  })
+  const lib2 = client.openLibrary(dir, {}, dir)
+  const memos = lib2.memo.list('Rio')
+  expect(memos.map((memo) => memo.title)).toEqual(expect.arrayContaining(['已有任务', '新任务']))
+  expect(memos.find((memo) => memo.title === '新任务')).toMatchObject({ session_id: 'desk', tags: ['work'], priority: 2 })
+  lib2.close()
+  await rt.close()
+
+  // Restart a fresh runtime on the same home: memos persist and are injected again.
+  const rt2 = client.openRuntime(dir, env, transport as unknown as typeof fetch, undefined, undefined, { now: () => 2_000_000 })
+  onTestFinished(() => rt2.close())
+  models.push(answer('resumed'))
+  await rt2.submit({ name: 'Rio', session: 'desk', id: 'owner-restart', identity, model, cwd: dir, message: '继续' })
+  expect(rt2.read({ name: 'Rio', session: 'desk', id: 'owner-restart' }, 0)?.reply).toMatchObject({ type: 'done', output: 'resumed' })
+  expect(requests.join('\n')).toContain('已有任务')
+})
+
+test('group focus injects active memos and group turn uses the same Being memo tools', async () => {
+  const { dir, bridge, group, models, requests, rt, seed, advance } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  const lib = client.openLibrary(dir, {}, dir)
+  lib.memo.add('Rio', { title: '群任务', sessionId: session, priority: 1, due: '2027-01-02' })
+  lib.memo.add('Rio', { title: '全局任务', status: 'doing' })
+  lib.memo.add('Rio', { title: '已完成任务', status: 'done' })
+  lib.memo.add('Rio', { title: '已归档任务', status: 'archived' })
+  lib.memo.add('Nova', { title: '别人的任务' })
+  lib.close()
+  bridge.receive(group.id, { senderId: 'bob', text: '电影会' })
+  models.push(focusReply([slice(session, 'focus')]))
+  await rt.lifecycleTick()
+  const focus = rt.lifecycleFocus('Rio')!
+  expect(focus.sessions[0]!.memories.join('\n')).toContain('群任务')
+  expect(focus.globalNotes.join('\n')).toContain('全局任务')
+  const focusText = JSON.stringify(focus)
+  expect(focusText).not.toContain('已完成任务')
+  expect(focusText).not.toContain('已归档任务')
+  expect(focusText).not.toContain('别人的任务')
+  advance(120000)
+  models.push(
+    tool('memo_add', {
+      title: '群回复任务', notes: '', status: '', priority: '', due: '', tags: '', links: '', session_id: '',
+    }),
+    answer('ok group'),
+  )
+  await rt.lifecycleTick()
+  const rows = await vi.waitFor(() => {
+    const found = rt.recent('Rio').filter((entry) => entry.session === session)
+    expect(found.length).toBe(1)
+    return found
+  })
+  expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+    type: 'done',
+    output: 'ok group',
+  })
+  const bodies = requests.join('\n')
+  expect(bodies).toContain('MEMO POLICY (HIGH PRIORITY')
+  expect(bodies).toContain('群任务')
+  expect(bodies).toContain('全局任务')
+  const lib2 = client.openLibrary(dir, {}, dir)
+  expect(lib2.memo.list('Rio').find((memo) => memo.title === '群回复任务')).toMatchObject({
+    session_id: session,
+  })
+  lib2.close()
+  expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'memo.add')?.data).toMatchObject({
+    title: '群回复任务',
+  })
 })

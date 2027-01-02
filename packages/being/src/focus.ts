@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { createTurnQueue, type ChatInput, type ModelProvider, type TurnHandle } from '@kinyo/harness'
 import { digest } from './store.js'
+import { memoLine, type Memo } from './memo.js'
 
 export interface PendingItem {
   session: string
@@ -61,17 +62,34 @@ export interface FocusV1 {
 }
 export type FocusDraft = Omit<FocusV1, 'revision' | 'updatedAt'>
 
-export function pendingFingerprint(items: readonly PendingItem[]) {
+export function pendingFingerprint(items: readonly PendingItem[], memos: readonly Memo[] = []) {
   return digest(
     items
       .map((item) => [item.session, item.kind, item.at, item.urgent === true, item.text])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || Number(a[2]) - Number(b[2])),
+    memos
+      .map((memo) => [memo.id, memo.status, memo.title, memo.priority, memo.due, memo.tags, memo.session_id, memo.updated_at])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   )
+}
+function withMemos(draft: FocusDraft, memos: readonly Memo[] = []): FocusDraft {
+  if (!memos.length) return draft
+  const sessions = new Map(draft.sessions.map((slice) => [slice.session, { ...slice, memories: [...slice.memories] }]))
+  const globalNotes = [...draft.globalNotes]
+  for (const memo of memos) {
+    if (memo.status !== 'todo' && memo.status !== 'doing') continue
+    const line = memoLine(memo)
+    const slice = memo.session_id ? sessions.get(memo.session_id) : undefined
+    if (slice) {
+      if (!slice.memories.includes(line)) slice.memories = [line, ...slice.memories].slice(0, 6)
+    } else if (!globalNotes.includes(line) && globalNotes.length < 12) globalNotes.push(line)
+  }
+  return { ...draft, globalNotes, sessions: [...sessions.values()] }
 }
 
 export function fallbackFocus(
   pending: readonly PendingItem[],
-  options: { memory?: readonly string[]; now?: () => number; ttlMs?: number } = {},
+  options: { memory?: readonly string[]; now?: () => number; ttlMs?: number; memos?: readonly Memo[] } = {},
 ): FocusDraft {
   const now = options.now ?? Date.now
   const ttlMs = options.ttlMs ?? 300000
@@ -95,14 +113,17 @@ export function fallbackFocus(
       nextCheckAt: at + pollAfterMs,
     })
   }
-  return {
-    version: 1,
-    expiresAt: at + ttlMs,
-    fingerprint: pendingFingerprint(pending),
-    globalNotes: [],
-    sessions: [...sessions.values()].sort((a, b) => b.priority - a.priority),
-    defer: [],
-  }
+  return withMemos(
+    {
+      version: 1,
+      expiresAt: at + ttlMs,
+      fingerprint: pendingFingerprint(pending, options.memos),
+      globalNotes: [],
+      sessions: [...sessions.values()].sort((a, b) => b.priority - a.priority),
+      defer: [],
+    },
+    options.memos,
+  )
 }
 
 const system = [
@@ -111,6 +132,7 @@ const system = [
   'Return only JSON with exactly these fields: globalNotes (string[]), defer (session id string[]), sessions (array of {session, priority 0-3, summary, suggestion, memories string[], scores:{interest 0-1, saturation 0-1, relevance 0-1}, pollAfterMs 30000-120000, nextCheckAt}).',
   'Include only sessions present in pending. Prioritize urgent A2A, mentions and owner messages. Defer sessions that can wait.',
   'Score each session: high interest/relevance and low discussion saturation schedule near 30000ms; high saturation or low interest schedule near 120000ms. nextCheckAt must be between now+30000 and now+120000.',
+  'Active memos are high-priority commitments: put memos matching a pending session into that slice memories, and other active memos into globalNotes; never include done or archived memos.',
 ].join(' ')
 
 function parseScores(value: unknown): FocusScores | undefined {
@@ -217,6 +239,7 @@ export async function subconscious(options: {
   provider?: ModelProvider
   pending: readonly PendingItem[]
   memory?: readonly string[]
+  memos?: readonly Memo[]
   psyche?: unknown
   now?: () => number
   timeoutMs?: number
@@ -226,9 +249,9 @@ export async function subconscious(options: {
   const now = options.now ?? Date.now
   const ttlMs = options.ttlMs ?? 300000
   const timeoutMs = options.timeoutMs ?? 8000
-  const fingerprint = pendingFingerprint(options.pending)
+  const fingerprint = pendingFingerprint(options.pending, options.memos)
   const fallback = () =>
-    fallbackFocus(options.pending, { memory: options.memory, now, ttlMs })
+    fallbackFocus(options.pending, { memory: options.memory, now, ttlMs, memos: options.memos })
   options.onEvent?.('subconscious.start', {
     pending: options.pending.length,
     provider: Boolean(options.provider),
@@ -247,6 +270,19 @@ export async function subconscious(options: {
       text: item.text.slice(0, 640),
     })),
     memory: (options.memory ?? []).slice(0, 12),
+    memos: (options.memos ?? [])
+      .filter((memo) => memo.status === 'todo' || memo.status === 'doing')
+      .slice(0, 20)
+      .map((memo) => ({
+        id: memo.id,
+        title: memo.title,
+        status: memo.status,
+        priority: memo.priority,
+        due: memo.due,
+        tags: memo.tags,
+        session_id: memo.session_id,
+        notes: memo.notes.slice(0, 400),
+      })),
     psyche: options.psyche,
   })
   const input: ChatInput = {
@@ -273,8 +309,9 @@ export async function subconscious(options: {
     if (raw) {
       const parsed = parseFocus(raw, options.pending, fingerprint, now, ttlMs)
       if (parsed) {
-        options.onEvent?.('subconscious.end', { source: 'model', sessions: parsed.sessions.length })
-        return parsed
+        const focused = withMemos(parsed, options.memos)
+        options.onEvent?.('subconscious.end', { source: 'model', sessions: focused.sessions.length })
+        return focused
       }
     }
     if (controller.signal.aborted) outcome = 'timeout'
@@ -338,6 +375,7 @@ export function createWake(options: {
   focus: ReturnType<typeof openFocus>
   provider?: ModelProvider
   memory?: readonly string[]
+  memos?: readonly Memo[]
   psyche?: () => unknown
   run(item: PendingItem, focus: WakeFocus, signal: AbortSignal): Promise<unknown>
   queue?: ReturnType<typeof createTurnQueue>
@@ -356,7 +394,7 @@ export function createWake(options: {
   function sliceFor(item: PendingItem, focus: FocusV1 | FocusDraft): FocusSlice {
     return (
       focus.sessions.find((entry) => entry.session === item.session) ??
-      fallbackFocus([item], { memory: options.memory, now, ttlMs }).sessions[0]!
+      fallbackFocus([item], { memory: options.memory, now, ttlMs, memos: options.memos }).sessions[0]!
     )
   }
   async function wake({ wait = true }: { wait?: boolean } = {}): Promise<WakeResult> {
@@ -376,7 +414,7 @@ export function createWake(options: {
     const normalItems = items.filter(
       (item) => !(item.urgent === true || item.priority === 'urgent'),
     )
-    const fingerprint = pendingFingerprint(items)
+    const fingerprint = pendingFingerprint(items, options.memos)
     const cached = options.focus.read()
     const usable = cached && cached.fingerprint === fingerprint ? cached : undefined
     const handles: TurnHandle[] = []
@@ -406,7 +444,7 @@ export function createWake(options: {
     }
     if (urgentItems.length) {
       const urgentFocus =
-        usable ?? fallbackFocus(urgentItems, { memory: options.memory, now, ttlMs })
+        usable ?? fallbackFocus(urgentItems, { memory: options.memory, now, ttlMs, memos: options.memos })
       for (const item of urgentItems) {
         const slice = sliceFor(item, urgentFocus)
         options.onEvent?.('wake.enqueue', { session: item.session, priority: 'urgent', urgent: true, nextCheckAt: slice.nextCheckAt })
@@ -430,6 +468,7 @@ export function createWake(options: {
           provider: options.provider,
           pending: items,
           memory: options.memory,
+          memos: options.memos,
           psyche: options.psyche?.(),
           now,
           timeoutMs: options.timeoutMs,
