@@ -27,6 +27,7 @@ import {
   type GroupBridge,
   type GroupTransport,
 } from './group.js'
+import type { Memo } from './memo.js'
 import { createWake, openFocus, type PendingItem } from './focus.js'
 import { auxiliaryModel, modelConfig } from './model.js'
 
@@ -565,7 +566,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       if (!config) return
       return openAICompatible({ ...auxiliaryModel(config), transport })
     }
-    async function wakeBeing(identity: Identity, items: PendingItem[]) {
+    async function wakeBeing(identity: Identity, items: PendingItem[], memos: readonly Memo[]) {
       const name = identity.name
       recoverPending(name, identity)
       const bridge = groupBridgeFor(name)!
@@ -580,6 +581,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         focus: focusStore(name),
         provider: lifecycleProvider(name),
         memory: context.memory,
+        memos,
         psyche: () => context.psyche,
         queue,
         now: clock,
@@ -672,7 +674,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       const store = library(home, env)
       try {
         const identities = groupBeings(env, store.list())
-        const plans: { identity: Identity; items: PendingItem[] }[] = []
+        const plans: { identity: Identity; items: PendingItem[]; memos: readonly Memo[] }[] = []
         for (const identity of identities) {
           const name = identity.name
           const backoff = backoffs.get(name)
@@ -701,7 +703,8 @@ export function runtimeFactory(library: typeof openLibrary) {
               sessions: store.sessions(name),
             })
             const items = plugin.syncPending(entries)
-            if (items.length) plans.push({ identity, items })
+            if (items.length)
+              plans.push({ identity, items, memos: store.memo.active(name, 12) })
           } catch (error) {
             const failures = (backoff?.failures ?? 0) + 1
             const until = clock() + Math.min(30000, 1000 * 2 ** (failures - 1))
@@ -714,7 +717,7 @@ export function runtimeFactory(library: typeof openLibrary) {
           const items = plan.items.filter(urgent)
           if (!items.length) continue
           try {
-            await wakeBeing(plan.identity, items)
+            await wakeBeing(plan.identity, items, plan.memos)
           } catch (error) {
             trace(plan.identity.name, 'wake.error', { error: String(error), urgent: true })
           }
@@ -723,7 +726,7 @@ export function runtimeFactory(library: typeof openLibrary) {
           const items = plan.items.filter((item) => !urgent(item))
           if (!items.length) continue
           try {
-            await wakeBeing(plan.identity, items)
+            await wakeBeing(plan.identity, items, plan.memos)
           } catch (error) {
             trace(plan.identity.name, 'wake.error', { error: String(error), urgent: false })
           }
