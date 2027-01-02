@@ -152,7 +152,7 @@ export class InMemoryGroupBridge implements GroupBridge {
       const self = info.members.find((member) => member.id === this.being.id)
       if (!self || self.role === 'observer') continue
       const all = this.messages.get(info.id)!
-      const unread = all.slice(this.reads.get(info.id)!)
+      const unread = all.slice(this.reads.get(info.id)!).filter((message) => message.senderId !== this.being.id)
       if (!unread.length) continue
       result.push({
         group: info,
@@ -240,7 +240,6 @@ export function groupPlugin(
 ) {
   const now = options.now ?? Date.now
   const interest = options.interest ?? 0.5
-  const seen = new Set<string>()
   const sessionId = (group: string) => `group:${group}`
   function syncGroup(group: GroupInfo) {
     const id = sessionId(group.id)
@@ -278,9 +277,7 @@ export function groupPlugin(
   function syncMessages(group: GroupInfo, messages: readonly GroupMessage[]) {
     const id = sessionId(group.id)
     for (const message of messages) {
-      if (seen.has(message.id)) continue
-      seen.add(message.id)
-      options.sessions.record(id, {
+      options.sessions.recordOnce(id, message.id, {
         senderId: message.senderId,
         senderName: message.senderName,
         senderKind: message.senderKind,
@@ -390,4 +387,18 @@ export function groupPlugin(
     return items
   }
   return { tools, pending, syncGroup }
+}
+
+export function groupToolsFromEnv(
+  env: Record<string, string | undefined>,
+  being: BeingRef,
+  transport: GroupTransport | undefined,
+  sessions: ReturnType<typeof openSessions>,
+): ToolProvider | undefined {
+  const url = env.FRIDAY_BEING_GROUP_BRIDGE_URL
+  const token = env.FRIDAY_BEING_GROUP_BRIDGE_TOKEN
+  const scoped = env.FRIDAY_BEING_GROUP_BRIDGE_BEING
+  if (!url || !token || !transport || (scoped && scoped !== being.name)) return
+  const bridge = httpGroupBridge({ baseURL: url, token, transport })
+  return groupPlugin(bridge, { being, sessions }).tools
 }

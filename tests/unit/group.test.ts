@@ -4,6 +4,7 @@ import { openSessions } from '../../packages/being/src/conversations.js'
 import {
   InMemoryGroupBridge,
   groupPlugin,
+  groupToolsFromEnv,
   httpGroupBridge,
   type GroupBridge,
 } from '../../packages/being/src/group.js'
@@ -44,8 +45,8 @@ test('InMemoryGroupBridge tracks groups, messages, mentions and observer silence
   bridge.receive(group.id, { senderId: 'bob', text: 'at @Friday' })
   const pending = bridge.pending()
   expect(pending).toHaveLength(1)
-  expect(pending[0]).toMatchObject({ unread: 6, mentionsSelf: true })
-  expect(pending[0]!.messages[1]).toMatchObject({ senderName: 'Bob', senderKind: 'human' })
+  expect(pending[0]).toMatchObject({ unread: 5, mentionsSelf: true })
+  expect(pending[0]!.messages[0]).toMatchObject({ senderName: 'Bob', senderKind: 'human' })
   const page = bridge.read(group.id, '')
   expect(page.messages).toHaveLength(4)
   expect(page.nextBefore).toBe(page.messages[0]!.id)
@@ -192,4 +193,31 @@ test('groupPlugin defaults now and exposes defaults without explicit interest', 
   expect(sessions.get('group:' + created.id)).toMatchObject({ interest: 0.5 })
   bridge.receive(created.id, { senderId: 'bob', text: 'hi' })
   expect((await plugin.pending())[0]).toMatchObject({ interest: 0.5 })
+})
+
+
+test('groupToolsFromEnv requires url, token, transport and optional being scope', () => {
+  const db = new DatabaseSync(':memory:')
+  const sessions = openSessions(db, 'space', () => 1)
+  const transport = async () => ({ ok: true, json: async () => [] })
+  expect(groupToolsFromEnv({}, being, transport, sessions)).toBeUndefined()
+  expect(groupToolsFromEnv({ FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x' }, being, transport, sessions)).toBeUndefined()
+  expect(
+    groupToolsFromEnv({ FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x', FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't' }, being, undefined, sessions),
+  ).toBeUndefined()
+  expect(
+    groupToolsFromEnv(
+      { FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x', FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't', FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Other' },
+      being,
+      transport,
+      sessions,
+    ),
+  ).toBeUndefined()
+  const tools = groupToolsFromEnv(
+    { FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x', FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't', FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Friday' },
+    being,
+    transport,
+    sessions,
+  )!
+  expect(tools.tools.map((entry) => entry.name)).toContain('group.read')
 })

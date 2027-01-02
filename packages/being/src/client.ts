@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 import type { BodyAccess, Display } from './index.js'
 import { durableTasks } from './tasks.js'
+import { groupToolsFromEnv, type GroupTransport } from './group.js'
 import { text } from './store.js'
 import {
   openSessions,
@@ -167,7 +168,7 @@ export function openLibrary(
   return {
     list,
     describe,
-    sessions: (name: string) => {
+    sessions: (name: string): ReturnType<typeof openSessions> => {
       const id = text(name)
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='beings'").get())
         return {
@@ -183,7 +184,7 @@ export function openLibrary(
           rename: (): SessionSummary => {
             throw Error('NOT_FOUND')
           },
-        }
+        } as unknown as ReturnType<typeof openSessions>
       return openSessions(db, JSON.stringify(['local', 'self', id]), Date.now)
     },
     // The owner's Agent interface, passed through unchanged.
@@ -193,6 +194,7 @@ export function openLibrary(
       config?: Provider,
       mode?: string,
       transport?: CompatibleOptions['transport'],
+      groupTransport?: CompatibleOptions['transport'],
     ) => {
       if (config) validateProvider(config)
       const defaults = () => {
@@ -211,6 +213,7 @@ export function openLibrary(
         mode,
         sharedLane,
         () => accounts().provider(identity.name, transport ?? config?.transport),
+        groupTransport ?? transport,
       )
     },
     close: () => {
@@ -288,6 +291,7 @@ function connectBeing(
   mode?: string,
   lane = { tail: Promise.resolve() as Promise<unknown> },
   plan?: () => ModelProvider | undefined,
+  groupWire?: CompatibleOptions['transport'],
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const configuration = () => defaults()
@@ -310,7 +314,21 @@ function connectBeing(
       }
     },
   }
-  const person = openPersonal(db, identity, env, bodies, Date.now, reviewer, mode)
+  const pluginTools: ToolProvider[] = []
+  const person = openPersonal(db, identity, env, bodies, Date.now, reviewer, mode, pluginTools)
+  if (groupWire) {
+    const groupTransport: GroupTransport = async (url, init) => {
+      const response = await groupWire(url, init)
+      return { ok: response.ok, json: () => response.json() }
+    }
+    const groupTools = groupToolsFromEnv(
+      env,
+      { id: identity.name, name: identity.name },
+      groupTransport,
+      person.sessions,
+    )
+    if (groupTools) pluginTools.push(groupTools)
+  }
   const { scope } = person
   const space = JSON.stringify([scope.tenant, scope.owner, scope.id])
   function inspect(session: string) {

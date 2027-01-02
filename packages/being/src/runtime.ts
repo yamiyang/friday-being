@@ -17,6 +17,7 @@ import { digest, text } from './store.js'
 import { images } from './images.js'
 import type { Identity, Provider, Event, Reply, openLibrary } from './client.js'
 import type { SessionSummary } from './conversations.js'
+import { groupPlugin, httpGroupBridge, type GroupTransport } from './group.js'
 
 export interface TurnKey {
   name: string
@@ -150,6 +151,17 @@ export function runtimeFactory(library: typeof openLibrary) {
   ) {
     const plugins = pluginRegistry(extensions)
     const db = journal(home)
+    const groupUrl = env.FRIDAY_BEING_GROUP_BRIDGE_URL
+    const groupToken = env.FRIDAY_BEING_GROUP_BRIDGE_TOKEN
+    const groupBeing = env.FRIDAY_BEING_GROUP_BRIDGE_BEING
+    const groupBridge = (() => {
+      if (!groupUrl || !groupToken) return undefined
+      const groupTransport: GroupTransport = async (url, init) => {
+        const response = await transport(url, init)
+        return { ok: response.ok, json: () => response.json() }
+      }
+      return httpGroupBridge({ baseURL: groupUrl, token: groupToken, transport: groupTransport })
+    })()
     // Async reviews can outlive their turn. Attribute requests to the originating
     // turn even if a new submission has since occupied this individual's lane.
     const origin = new AsyncLocalStorage<string>()
@@ -228,7 +240,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       if (old?.binding === binding) return old.actor
       const store = workspace({ identity, cwd, localExec, criticTokens })
       try {
-        const actor = store.open(identity, model && { ...model, transport: request }, mode, request)
+        const actor = store.open(identity, model && { ...model, transport: request }, mode, request, transport)
         if (old) retire(old)
         residents.set(name, { store, actor, binding })
         return actor
@@ -270,6 +282,9 @@ export function runtimeFactory(library: typeof openLibrary) {
     const last = new Map<string, Submission>()
     const waiting = new Map<string, Set<string>>()
     const wakers = new Map<string, ReturnType<typeof setTimeout>>()
+    const groupWaiting = new Map<string, Map<string, { urgent: boolean }>>()
+    const groupWakers = new Map<string, ReturnType<typeof setTimeout>>()
+    const groupIdentities = new Map<string, Identity>()
     function trigger(name: string, session: string): boolean {
       const prior = last.get(name)
       let identity = prior?.identity
@@ -334,6 +349,55 @@ export function runtimeFactory(library: typeof openLibrary) {
         return
       }
       trigger(name, session)
+    }
+    function groupTrigger(name: string, session: string, urgent: boolean) {
+      if (active.has(name) || channels.receiving(name)) {
+        const pending = groupWaiting.get(name) ?? new Map<string, { urgent: boolean }>()
+        pending.set(session, { urgent })
+        groupWaiting.set(name, pending)
+        laterGroup(name)
+        return
+      }
+      submitGroup(name, session)
+    }
+    function laterGroup(name: string) {
+      if (groupWakers.has(name)) return
+      const timer = setTimeout(() => {
+        groupWakers.delete(name)
+        wakeGroup(name)
+        if (groupWaiting.has(name)) laterGroup(name)
+      }, 20)
+      groupWakers.set(name, timer)
+    }
+    function wakeGroup(name: string) {
+      if (active.has(name) || channels.receiving(name)) return
+      const pending = groupWaiting.get(name)
+      if (!pending) return
+      let chosen: [string, { urgent: boolean }] | undefined
+      for (const entry of pending) {
+        if (!chosen || (entry[1].urgent && !chosen[1].urgent)) chosen = entry
+      }
+      pending.delete(chosen![0])
+      if (!pending.size) groupWaiting.delete(name)
+      submitGroup(name, chosen![0])
+    }
+    function submitGroup(name: string, session: string) {
+      const prior = last.get(name)
+      const input: Submission = {
+        name,
+        session,
+        id: 'group:' + randomUUID(),
+        identity: groupIdentities.get(name)!,
+        message: `New group messages in session ${session}. Read the group with group.read, then decide whether to reply with group.send. Only claim a message was sent when a tool result confirms it.`,
+        cwd: prior?.cwd ?? home,
+        model: prior?.model,
+        localExec: prior?.localExec,
+        criticTokens: prior?.criticTokens,
+        mode: prior?.mode,
+      }
+      void Promise.resolve()
+        .then(() => submit(input, false))
+        .catch(Boolean)
     }
     function submit(input: Submission, recordUser = true) {
       const { name, session, id, message, cwd, identity, mode, model, localExec } = input
@@ -432,6 +496,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         .finally(() => {
           active.delete(name)
           wake(name)
+          wakeGroup(name)
         })
       return live.done
     }
@@ -443,8 +508,37 @@ export function runtimeFactory(library: typeof openLibrary) {
         store.close()
       }
     }
+    async function groupPoll() {
+      if (!groupBridge) return
+      const store = library(home, env)
+      try {
+        const identities = store.list()
+        const name = groupBeing ?? identities[0]?.name
+        if (!name) return
+        const identity = identities.find((item) => item.name === name)
+        if (!identity) return
+        groupIdentities.set(name, identity)
+        const plugin = groupPlugin(groupBridge, {
+          being: { id: name, name },
+          sessions: store.sessions(name),
+        })
+        const items = await plugin.pending()
+        for (const item of items) {
+          await groupBridge.read(item.session.slice(6))
+          groupTrigger(name, item.session, item.urgent === true)
+        }
+      } finally {
+        store.close()
+      }
+    }
+    const groupTimer = groupBridge
+      ? setInterval(() => {
+          void groupPoll().catch(Boolean)
+        }, Number(env.FRIDAY_BEING_GROUP_POLL_MS ?? 1000))
+      : undefined
     return {
       channels,
+      groupPoll,
       busy: () => active.size > 0 || channels.busy(),
       submit,
       read,
@@ -530,8 +624,11 @@ export function runtimeFactory(library: typeof openLibrary) {
         }
       },
       async close() {
+        if (groupTimer) clearInterval(groupTimer)
         for (const timer of wakers.values()) clearTimeout(timer)
+        for (const timer of groupWakers.values()) clearTimeout(timer)
         wakers.clear()
+        groupWakers.clear()
         for (const entry of active.values()) entry.stop.abort()
         await Promise.all([...active.values()].map((entry) => entry.done))
         await channels.close()

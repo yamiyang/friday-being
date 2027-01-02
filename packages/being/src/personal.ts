@@ -5,6 +5,7 @@ import {
   type BodyTransfers,
   type ConsentOptions,
   type ModelProvider,
+  type ToolProvider,
 } from '@kinyo/harness'
 import { UNLIMITED_STEPS, openBeing, type BodyAccess, type Identity } from './index.js'
 import { DEFAULT_INTERACTIVE_ALLOWANCE } from './store.js'
@@ -52,6 +53,7 @@ export function openPersonal(
   now: () => number,
   reviewer?: ModelProvider,
   mode?: string,
+  tools?: readonly ToolProvider[],
 ) {
   const scope = { tenant: 'local', owner: 'self', id: identity.name }
   const person = openBeing(db, {
@@ -66,6 +68,7 @@ export function openPersonal(
     allowance: { interactive: DEFAULT_INTERACTIVE_ALLOWANCE },
     learnFromOwner: true,
     critic: { provider: reviewer, dailyTokens: Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192) },
+    tools,
   })
   const recipient = { tenant: scope.tenant, workspace: 'cwd', principal: person.principal }
   const body =
