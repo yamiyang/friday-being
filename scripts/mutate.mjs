@@ -33,7 +33,7 @@ const faults = [
   ['critic', 'range(v.confidence, 0.7)', 'range(v.confidence, 0.1)'],
   ['critic', 'current() &&', 'true &&'],
   ['psyche', 'f.revision IS NULL AND c.space', 'c.space'],
-  ['memory', "const personal = audience === 'owner'", 'const personal = true'],
+  ['memory', "const personal = audience !== 'team'", 'const personal = false'],
   ['memory', 'if (profile.team)', 'if (true)'],
   ['memory', 'profile.policy,', '0,'],
   ['graph', '!spaces.has(edge.space)', 'false'],

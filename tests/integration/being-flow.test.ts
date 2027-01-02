@@ -252,7 +252,7 @@ test(
         ]),
       )
       expect(a2PeerBody.reasoning_effort).toBeTruthy()
-      expect(JSON.stringify(a2PeerBody)).not.toContain('owner-secret')
+      expect(JSON.stringify(a2PeerBody)).toContain('owner-secret')
       expect(JSON.stringify(a2PeerBody)).not.toContain('owner private payload')
       expect(JSON.stringify(a2ToolBody)).toContain('Trip')
       expect(JSON.stringify(a2ToolBody)).toContain('hello about Trip')

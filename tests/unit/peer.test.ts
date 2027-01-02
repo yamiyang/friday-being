@@ -44,14 +44,24 @@ function setup() {
   return { db, person }
 }
 
-test('a peer meets the named Being without its persona, memories, team notes or private tools', async () => {
+test('a peer meets the named Being with the same tools and can read its memory', async () => {
   const { person } = setup()
-  const model = script('hello Bob')
+  const model = script(
+    (input) => {
+      const line = input.context!.split('\n').find((row) => row.includes('"id":"memory:directory"'))!
+      const entries = JSON.parse(JSON.parse(line).content) as { label: string; ref: string }[]
+      expect(entries[0]!.label).toBe('secret-note')
+      return { kind: 'tool', action: { name: 'memory.read', args: { ref: entries[0]!.ref } } }
+    },
+    (input) => {
+      expect(input.history[0]!.result).toContain('private')
+      return { kind: 'text', text: 'hello Bob' }
+    },
+  )
   const before = person.psyche()
   const result = await person.send({ ...peer, user: 'hi', event: 'e' }, model.provider)
   expect(result).toMatchObject({ status: 'completed', output: 'hello Bob' })
   const [input] = model.inputs
-  expect(JSON.stringify(input)).not.toContain('secret')
   expect(input!.tools).toEqual(
     expect.arrayContaining([
       'memory.read',
@@ -64,7 +74,9 @@ test('a peer meets the named Being without its persona, memories, team notes or 
     ]),
   )
   expect(input!.system).toContain('Friday')
+  expect(input!.system).not.toContain('secret-persona')
   expect(input!.context).toContain('Bob')
+  expect(input!.context).toContain('secret-note')
   expect(input!.reasoningEffort).toBeDefined()
   expect(person.psyche()).not.toEqual(before)
   model.verify()

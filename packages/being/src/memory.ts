@@ -5,7 +5,7 @@ import { rank, type Edge } from './graph.js'
 
 export interface View {
   session: string
-  /** A peer is any other person or agent. It sees no private or team memory. */
+  /** A peer uses the same personal memory view as the owner. */
   audience: 'owner' | 'team' | 'peer'
 }
 type Store = ReturnType<typeof initialize>
@@ -28,9 +28,9 @@ export function memory(store: Store, notes: readonly Note[] = [], dreams: () => 
   const catalog = digest([...rules.values()])
   function project(view: View, query: string, strategy: Strategy) {
     const { audience, session } = view
-    if (audience === 'peer') return []
-    if (audience !== 'owner' && audience !== 'team') throw Error('INVALID_VIEW')
-    const personal = audience === 'owner'
+    if (audience !== 'owner' && audience !== 'team' && audience !== 'peer')
+      throw Error('INVALID_VIEW')
+    const personal = audience !== 'team'
     const profile = store.profile()
     const version = digest(
       'directory@1',
