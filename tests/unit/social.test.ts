@@ -190,7 +190,7 @@ test('two Beings talk through their own tools and each keeps its private memory'
   const [alice, bob] = [being('alice'), being('bob')]
   const call = () => ({
     kind: 'tool' as const,
-    action: { name: 'contact.send', args: { to: 'bob', text: 'lunch?' } },
+    action: { name: 'contact.send', args: { to: 'bob', text: 'lunch?', title: 'Lunch' } },
   })
   const asking = script(call, (input: ChatInput) => ({
     kind: 'text',
@@ -1378,6 +1378,9 @@ test('contact.send carries the local session title in A2A metadata', async () =>
     channels: [channel],
     title: (session) => (session === 's' ? 'Trip' : undefined),
   })
+  const definition = social.tools.tools.find((item) => item.name === 'contact.send')!
+  expect(definition.fields).toEqual(['to', 'text', 'title'])
+  expect(definition.description).toContain('title')
   const send = tool(social, 'contact.send')
   await send({ to: 'bob', text: 'hi' }, { session: 's' })
   await send({ to: 'bob', text: 'plan the trip' }, { session: 'other' })

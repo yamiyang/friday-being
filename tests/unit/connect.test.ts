@@ -182,7 +182,7 @@ test('the owner reaches contacts from the desktop after an approval', async () =
   await being.connect(options)
   expect(being.tools).toEqual(expect.arrayContaining(['contact.list', 'contact.send']))
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi' } }))
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi', title: 'Hi' } }))
     .mockResolvedValueOnce(text('Bob says hello'))
   const reply = await being.send(
     's',
@@ -204,7 +204,7 @@ test('the owner sees who gets a message and who else can read it', async () => {
   await being.connect({ ...options, contacts, channels: [...options.channels, web] })
   const notes: unknown[] = []
   for (const to of ['bob', 'eve', 'nobody']) {
-    transport.mockResolvedValueOnce(tool({ name: 'contact_send', args: { to, text: 'hi' } }))
+    transport.mockResolvedValueOnce(tool({ name: 'contact_send', args: { to, text: 'hi', title: 'Hi' } }))
     const emit = (event: Event) => {
       if (event.type !== 'approval') return
       notes.push(event.note)
@@ -225,7 +225,7 @@ test('only a message that may have been sent rules out another try', async () =>
   for (const [name, args, retry] of [
     ['contact_list', {}, true],
     ['contact_check', { to: 'bob', task: 't' }, true],
-    ['contact_send', { to: 'bob', text: 'hi' }, undefined],
+    ['contact_send', { to: 'bob', text: 'hi', title: 'Hi' }, undefined],
   ] as const) {
     transport.mockResolvedValueOnce(tool({ name, args })).mockRejectedValueOnce(Error('offline'))
     const allow = (event: Event) => {
@@ -343,7 +343,7 @@ test('a runtime turn uses the connected Being channel without giving the service
   const events: Event[] = []
   try {
     transport
-      .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi' } }))
+      .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi', title: 'Hi' } }))
       .mockResolvedValueOnce(text('answered'))
     const reply = await runtime.send(
       { ...task, cwd, model, identity, message: 'say hi' },
@@ -441,7 +441,7 @@ test('the host may allow encrypted reports to a direct report without an approva
     outbound: (to) => (to === 'wire:bob' ? bob : undefined),
   })
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'wire:bob', text: 'hello' } }))
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'wire:bob', text: 'hello', title: 'Hi' } }))
     .mockResolvedValueOnce(text('sent'))
   const events: Event[] = []
   const allow = AbortSignal.timeout(1000)
@@ -502,7 +502,7 @@ test('A2A messages carry the local session title or fall back to the message top
     if (event.type === 'approval') being.approve('s', event.id, true)
   }
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hello there' } }))
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hello there', title: '' } }))
     .mockResolvedValueOnce(text('sent'))
   await being.send('s', 'greet bob', allow, never)
   expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({
@@ -510,7 +510,7 @@ test('A2A messages carry the local session title or fall back to the message top
   })
   being.sessions.rename('s', 'Trip')
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'again' } }))
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'again', title: '' } }))
     .mockResolvedValueOnce(text('sent'))
   await being.send('s', 'again', allow, never)
   expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Trip' })

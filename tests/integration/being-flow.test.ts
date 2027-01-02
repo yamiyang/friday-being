@@ -233,7 +233,7 @@ test(
         },
       )
       a1.provider.push(
-        () => tool('contact_send', { to: 'a2', text: 'hello about Trip' }),
+        () => tool('contact_send', { to: 'a2', text: 'hello about Trip', title: 'Trip' }),
         () => text('sent to A2'),
       )
       const first = await sendOwner(a1, 'desk', 'start1', 'hello about Trip')
@@ -247,6 +247,7 @@ test(
       expect(a2PeerBody.reasoning_effort).toBeTruthy()
       expect(JSON.stringify(a2PeerBody)).not.toContain('owner-secret')
       expect(JSON.stringify(a2PeerBody)).not.toContain('owner private payload')
+      expect(JSON.stringify(a2ToolBody)).toContain('Trip')
       expect(JSON.stringify(a2ToolBody)).toContain('hello about Trip')
       expect(JSON.stringify(a2ToolBody)).toContain('A1')
 
@@ -254,8 +255,8 @@ test(
       const list2 = await a2.ipc.sessions.list('A2')
       const a1Row = list1.find((row) => row.kind === 'a2a')
       const a2Row = list2.find((row) => row.kind === 'a2a')
-      expect(a1Row).toMatchObject({ kind: 'a2a', title: 'hello about Trip' })
-      expect(a2Row).toMatchObject({ kind: 'a2a', title: 'hello about Trip' })
+      expect(a1Row).toMatchObject({ kind: 'a2a', title: 'Trip' })
+      expect(a2Row).toMatchObject({ kind: 'a2a', title: 'Trip' })
       expect(a1Row!.title).toBe(a2Row!.title)
       expect((await a1.ipc.sessions.read('A1', a1Row!.id)).map((m) => m.text)).toContain(
         'hello about Trip',
@@ -358,7 +359,7 @@ test(
         },
       )
       a1.provider.push(
-        () => tool('contact_send', { to: 'a2', text: 'follow up about Trip' }),
+        () => tool('contact_send', { to: 'a2', text: 'follow up about Trip', title: 'Trip' }),
         () => text('sent follow up'),
       )
       const follow = await sendOwner(a1, 'desk', 'follow1', 'follow up about Trip')
