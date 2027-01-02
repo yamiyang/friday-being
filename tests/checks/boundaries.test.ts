@@ -37,6 +37,7 @@ test('production uses only local modules, SQLite, digests and the public SDK', (
       if (
         [
           'packages/being/src/client.ts',
+          'packages/being/src/deletion.ts',
           'packages/being/src/ipc.ts',
           'packages/being/src/runtime.ts',
         ].includes(path) &&

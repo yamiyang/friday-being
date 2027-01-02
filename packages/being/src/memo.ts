@@ -261,6 +261,9 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     return memo
   }
   let closed = false
+  function deleteBeing(being: string) {
+    return Number(db.prepare('DELETE FROM memos WHERE being=?').run(textValue(being, 200, true)).changes)
+  }
   function inspect(being: string) {
     db.exec('BEGIN')
     try {
@@ -296,6 +299,7 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     search,
     update,
     inspect,
+    deleteBeing,
     done: (being: string, id: string) => update(being, id, { status: 'done' }),
     archive: (being: string, id: string) => update(being, id, { status: 'archived' }),
     restore: (being: string, id: string) => update(being, id, { status: 'todo' }),

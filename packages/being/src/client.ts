@@ -13,6 +13,8 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 import { memoTools, openMemoStore, type MemoStore } from './memo.js'
+import { deleteBeingData, type DeleteSummary } from './deletion.js'
+import { runtimeClient, ensureRuntime } from './ipc.js'
 import type { BodyAccess, Display } from './index.js'
 import { durableTasks } from './tasks.js'
 import { groupToolsFromEnv, type GroupTransport } from './group.js'
@@ -226,6 +228,16 @@ export function openLibrary(
       )
     },
     memo,
+    async delete(rawName: string): Promise<DeleteSummary> {
+      const name = text(rawName, 128)
+      try {
+        return await runtimeClient(home).being.delete(name)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code && ['ENOENT', 'ECONNREFUSED'].includes(code)) return deleteBeingData(home, name)
+        throw error
+      }
+    },
     close: () => {
       for (const release of resources) void release()
       resources.clear()
@@ -788,7 +800,7 @@ import { runtimeFactory } from './runtime.js'
 export const openRuntime = runtimeFactory(openLibrary)
 export type { Submission, TurnKey } from './runtime.js'
 import { listener } from './ipc.js'
-export { runtimeClient, ensureRuntime } from './ipc.js'
+export { runtimeClient, ensureRuntime }
 export const listenRuntime = listener(openRuntime)
 
 export type { BeingPlugin, PluginContext } from './plugins.js'
