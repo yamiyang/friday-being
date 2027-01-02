@@ -102,7 +102,7 @@ type Agent = {
   rt: Awaited<ReturnType<typeof client.listenRuntime>>
   ipc: ReturnType<typeof client.runtimeClient>
 }
-async function setupPair() {
+async function setupPair(options: { noBody?: boolean } = {}) {
   const net = network()
   const dirs = [
     mkdtempSync(join(tmpdir(), 'being-int-a1-')),
@@ -118,11 +118,11 @@ async function setupPair() {
   const p2 = provider()
   const contacts1 = (): client.Person[] => [
     ownerContact,
-    { id: 'a2', name: 'A2', kind: 'agent', channel: 'wire' },
+    { id: 'a2', name: 'A2', kind: 'agent', channel: 'wire', access: 'chat', local: true },
   ]
   const contacts2 = (): client.Person[] => [
     ownerContact,
-    { id: 'a1', name: 'A1', kind: 'agent', channel: 'wire' },
+    { id: 'a1', name: 'A1', kind: 'agent', channel: 'wire', access: 'chat', local: true },
   ]
   const rt1 = await client.listenRuntime(dirs[0]!, env, p1.transport, net.adapter('a1', contacts1))
   const rt2 = await client.listenRuntime(dirs[1]!, env, p2.transport, net.adapter('a2', contacts2))
@@ -132,7 +132,7 @@ async function setupPair() {
     identity: identity(name),
     model,
     cwd: dir,
-    noBody: true,
+    noBody: options.noBody ?? true,
     config: { key: 'fixture' },
   })
   await ipc1.call({
@@ -485,6 +485,115 @@ test(
           (m) => m.text === 'legacy answer',
         )
       })
+    } finally {
+      await cleanup()
+    }
+  },
+  20000,
+)
+
+
+test(
+  'a same-owner local Being peer uses its private Body through real runtime, IPC and A2A',
+  async () => {
+    const { a1, a2, cleanup } = await setupPair({ noBody: false })
+    try {
+      const seed = client.openLibrary(a2.dir, {}, a2.dir, undefined, undefined, null)
+      seed.bodies.transfer('A2', 'private')
+      seed.close()
+      const plan = join(a2.dir, 'plan.txt')
+      const { writeFileSync } = await import('node:fs')
+      writeFileSync(plan, 'local body plan')
+      let a2ToolBody: any
+      a2.provider.push(
+        (body) => {
+          a2ToolBody = body
+          return tool('fs_read', { path: 'plan.txt' })
+        },
+        (body) => {
+          expect(JSON.stringify(body)).toContain('local body plan')
+          return text('read the local plan')
+        },
+      )
+      let a1ToolBody: any
+      a1.provider.push(
+        () => tool('contact_send', { to: 'A2', text: 'read plan', title: 'Local' }),
+        (body) => {
+          a1ToolBody = body
+          return text('sent local request')
+        },
+      )
+      const result = await sendOwner(a1, 'desk', 'local-body-1', 'ask A2 to read')
+      expect(result).toMatchObject({ type: 'done', output: 'sent local request' })
+      expect(toolNames(a2ToolBody)).toEqual(
+        expect.arrayContaining([
+          'fs_read',
+          'fs_write',
+          'fs_edit',
+          'fs_apply_patch',
+          'fs_grep',
+          'fs_glob',
+          'fs_list',
+          'sandbox_exec',
+        ]),
+      )
+      expect(JSON.stringify(a1ToolBody)).toContain('read the local plan')
+      const row = (await a2.ipc.sessions.list('A2')).find((item) => item.kind === 'a2a')!
+      expect(row.title).toBe('Local')
+      await waitFor(async () =>
+        (await a2.ipc.sessions.read('A2', row.id)).some(
+          (m) => m.role === 'assistant' && m.text === 'read the local plan',
+        ),
+      )
+    } finally {
+      await cleanup()
+    }
+  },
+  20000,
+)
+
+test(
+  'runtime mock LLM resolves unique names and addresses and sees structured target errors',
+  async () => {
+    const { a1, a2, cleanup } = await setupPair()
+    try {
+      a2.provider.push(() => text('reply one'), () => text('reply two'))
+      a1.provider.push(
+        () => tool('contact_send', { to: 'A2', text: 'hello by name', title: 'Name' }),
+        () => text('sent by name'),
+      )
+      expect(await sendOwner(a1, 'desk', 'resolve-1', 'send by name')).toMatchObject({
+        type: 'done',
+        output: 'sent by name',
+      })
+      expect(JSON.stringify(a1.provider.calls[1])).toContain('reply one')
+
+      a1.provider.push(
+        () => tool('contact_send', { to: 'being:a2', text: 'hello by address', title: 'Address' }),
+        () => text('sent by address'),
+      )
+      expect(await sendOwner(a1, 'desk', 'resolve-2', 'send by address')).toMatchObject({
+        type: 'done',
+        output: 'sent by address',
+      })
+      expect(JSON.stringify(a1.provider.calls[3])).toContain('reply two')
+
+      let errorBody: any
+      a1.provider.push(
+        () => tool('contact_send', { to: 'Nobody', text: 'hello', title: 'Missing' }),
+        (body) => {
+          errorBody = body
+          return text('handled missing')
+        },
+      )
+      expect(await sendOwner(a1, 'desk', 'resolve-3', 'send to unknown')).toMatchObject({
+        type: 'done',
+        output: 'handled missing',
+      })
+      const serialized = JSON.stringify(errorBody)
+      expect(serialized).toContain('NOT_FOUND')
+      expect(serialized).toContain('Nobody')
+      expect(serialized).toContain('contact.list')
     } finally {
       await cleanup()
     }
