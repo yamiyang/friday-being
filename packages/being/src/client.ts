@@ -472,15 +472,48 @@ function connectBeing(
         respond: (turn, access, signal) =>
           alone(async () => {
             guest = true
+            let timer: ReturnType<typeof setTimeout> | undefined
             try {
               if (turn.audience === 'owner' && ownerTools)
                 access = { ...access, tools: [...access.tools!, ...ownerTools()] }
               const provider = configured()
               if (!provider) throw Error('MISSING_PROVIDER')
-              const result = await person.send({ ...turn, domain }, provider, signal, access)
+              const controller = new AbortController()
+              let timedOut = false
+              const timeoutMs = Number(env.FRIDAY_BEING_A2A_TIMEOUT_MS ?? 120000)
+              timer = setTimeout(() => {
+                timedOut = true
+                controller.abort()
+              }, timeoutMs)
+              const stop = AbortSignal.any([signal, controller.signal])
+              const sending = person.send({ ...turn, domain }, provider, stop, access)
+              let result
+              try {
+                result = await Promise.race([
+                  sending,
+                  new Promise<never>((_, reject) => {
+                    stop.addEventListener(
+                      'abort',
+                      () => reject(Error(timedOut ? 'A2A_TIMEOUT' : 'A2A_CANCELED')),
+                      { once: true },
+                    )
+                  }),
+                ])
+              } catch (error) {
+                const cleanup = () => {
+                  try {
+                    person.reconcile(String(person.balance().pending), 0)
+                  } catch {
+                    // The turn may already be draining or reconciled.
+                  }
+                }
+                void sending.then(cleanup, cleanup)
+                throw error
+              }
               if (result.status === 'unsettled') person.hold(result.event)
               return result
             } finally {
+              clearTimeout(timer)
               guest = false
             }
           }),

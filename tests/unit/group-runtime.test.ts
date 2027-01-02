@@ -49,12 +49,13 @@ function setup(options: {
   manualClose?: boolean
   pendingFailures?: number
   readFailures?: number
+  adapter?: client.ChannelAdapter
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'group-rt-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const bridge = new InMemoryGroupBridge({ id: 'Rio', name: 'Rio' }, { now: () => 100, role: options.role })
   const group = bridge.create('Team', ['bob', 'owner'])
-  const models: (Response | Promise<Response>)[] = []
+  const models: (Response | Promise<Response> | 'hang')[] = []
   const requests: string[] = []
   let pendingFailures = options.pendingFailures ?? 0
   let readFailures = options.readFailures ?? 0
@@ -64,6 +65,14 @@ function setup(options: {
       if (init?.body) requests.push(String(init.body))
       const next = models.shift()
       if (!next) throw Error('UNEXPECTED_MODEL ' + textUrl)
+      if (next === 'hang')
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('aborted', 'AbortError')),
+            { once: true },
+          )
+        })
       return next
     }
     expect(init?.headers).toMatchObject({ Authorization: 'Bearer secret' })
@@ -112,7 +121,7 @@ function setup(options: {
     dir,
     env,
     transport as unknown as typeof fetch,
-    undefined,
+    options.adapter,
     undefined,
     { now: () => now },
   )
@@ -1206,4 +1215,117 @@ test('hanging bridge times out per Being, polls once per Being and releases life
       output: 'Rio after timeout',
     }),
   )
+})
+
+
+test('wake timeout releases active turn and lifecycleRunning, then retries next tick', async () => {
+  const { bridge, group, models, rt, seed, advance } = setup({
+    env: { FRIDAY_BEING_WAKE_TIMEOUT_MS: '20' },
+  })
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'timeout wake' })
+  models.push(focusReply([slice(session, 'timeout focus')]))
+  await rt.lifecycleTick()
+  advance(120000)
+  models.push(new Promise<Response>(() => {}))
+  const started = Date.now()
+  await rt.lifecycleTick()
+  expect(Date.now() - started).toBeLessThan(1000)
+  expect(rt.busy()).toBe(false)
+  const status = rt.lifecycleStatus('Rio')
+  expect(status.events.find((event) => event.type === 'turn.timeout')?.data).toMatchObject({
+    session,
+    timeoutMs: 20,
+  })
+  expect(bridge.pending()).toHaveLength(1)
+  models.push(answer('after timeout'))
+  await rt.lifecycleTick()
+  const rows = await vi.waitFor(() => {
+    const found = rt
+      .recent('Rio')
+      .filter((entry) => entry.session === session && (rt.read({ name: 'Rio', session, id: String(entry.id) }, 0)?.reply as { type?: string } | undefined)?.type === 'done')
+    expect(found.length).toBe(1)
+    return found
+  })
+  expect(rt.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+    type: 'done',
+    output: 'after timeout',
+  })
+  expect(bridge.pending()).toEqual([])
+})
+
+test('new Being created after runtime start is discovered without restart', async () => {
+  const { dir, fake, pendingCalls, rt } = setupMulti()
+  const lib = client.openLibrary(dir, {}, dir)
+  const fresh = lib.open({ name: '新来的', gender: '', persona: '' })
+  await fresh.drain()
+  lib.close()
+  fake.addGroup('g2', '新群', [
+    { id: '新来的', role: 'participant' },
+    { id: 'bob', role: 'participant' },
+    { id: 'owner', role: 'observer' },
+  ])
+  fake.receive('g2', { senderId: 'bob', text: 'hello new being' })
+  await rt.lifecycleTick()
+  expect(pendingCalls['新来的']).toBe(1)
+  expect(rt.lifecycleStatus('新来的').events.length).toBeGreaterThan(0)
+  expect(rt.lifecycleFocus('新来的')).toBeDefined()
+})
+
+
+test('receiving A2A turn marks wake.busy with receiving source', async () => {
+  let port!: client.ChannelPort
+  const adapter: client.ChannelAdapter = {
+    relay: vi.fn(),
+    close: vi.fn(),
+    open: () => ({
+      self: 'rio',
+      contacts: () => [{ id: 'peer', name: 'Peer', kind: 'agent', channel: 'chat' }],
+      channels: [
+        {
+          name: 'chat',
+          endToEnd: true,
+          start(own) {
+            port = own
+            return () => {}
+          },
+          async *call() {},
+        },
+      ],
+    }),
+  }
+  const { dir, bridge, group, models, rt } = setup({
+    adapter,
+    env: { FRIDAY_BEING_A2A_TIMEOUT_MS: '200' },
+  })
+  await rt.channels.sync({
+    op: 'channels',
+    scope: 'd',
+    owner: 'o',
+    entries: [{ identity, model, cwd: dir, config: {} }],
+  })
+  models.push('hang')
+  const pending = port.receive(
+    'peer',
+    JSON.stringify({
+      id: 1,
+      jsonrpc: '2.0',
+      method: 'SendMessage',
+      params: { message: { role: 'ROLE_USER', messageId: 'msg', parts: [{ text: 'hello' }] } },
+    }),
+    '1.0',
+  )
+  await pending
+  await vi.waitFor(() => expect(rt.channels.receiving('Rio')).toBe(true), { interval: 5 })
+  bridge.receive(group.id, { senderId: 'bob', text: 'while receiving' })
+  await rt.lifecycleTick()
+  const busy = rt.lifecycleStatus('Rio').events.find((event) => event.type === 'wake.busy')
+  expect(busy?.data).toMatchObject({
+    reason: 'receiving',
+    receiving: true,
+    sessions: ['group:' + group.id],
+  })
+  await vi.waitFor(() => expect(rt.channels.receiving('Rio')).toBe(false), { interval: 5 })
+  expect(rt.recent('Rio').filter((entry) => entry.session === 'group:' + group.id)).toEqual([])
 })

@@ -134,6 +134,13 @@ const MAX_REPLY = 8192
 const joined = (parts: readonly Part[] = []) =>
   parts.flatMap((part) => ('text' in part ? [part.text] : [])).join('\n')
 const topic = (value: string) => value.trim().replace(/\s+/g, ' ').slice(0, 80)
+function reason(value: unknown) {
+  const raw = String(value instanceof Error ? value.message : value)
+  return /^[A-Z][A-Z0-9_]{0,63}$/u.test(raw) ? raw : 'INTERNAL'
+}
+function replyUpdate(state: Task['status']['state'], text: string) {
+  return { state, parts: [{ text }] }
+}
 
 /** Stop waiting when the signal fires, even if the work never ends. */
 function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -276,16 +283,21 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
         tasks.touch(principal, task.id)
         await service.publish(principal, task.id, { state: 'TASK_STATE_WORKING' })
       } else if (status === 'deferred') {
-        await service.publish(principal, task.id, { state: 'TASK_STATE_REJECTED' })
+        await service.publish(principal, task.id, replyUpdate('TASK_STATE_REJECTED', 'REJECTED: BEING_BUDGET'))
       } else if (signal.aborted) {
-        await service.publish(principal, task.id, { state: 'TASK_STATE_CANCELED' })
+        await service.publish(principal, task.id, replyUpdate('TASK_STATE_CANCELED', 'CANCELED'))
       } else {
-        await service.publish(principal, task.id, { state: 'TASK_STATE_FAILED' })
+        const code = status === 'failed' ? reason(outcome.output) : reason(status)
+        await service.publish(principal, task.id, replyUpdate('TASK_STATE_FAILED', 'FAILED: ' + code))
       }
-    } catch {
-      await service.publish(principal, task.id, {
-        state: signal.aborted ? 'TASK_STATE_CANCELED' : 'TASK_STATE_FAILED',
-      })
+    } catch (error) {
+      await service.publish(
+        principal,
+        task.id,
+        signal.aborted
+          ? replyUpdate('TASK_STATE_CANCELED', 'CANCELED')
+          : replyUpdate('TASK_STATE_FAILED', 'FAILED: ' + reason(error)),
+      )
     } finally {
       running.delete(task.id)
       handles.delete(principal + ':' + task.id)
@@ -302,14 +314,16 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
       const parts = [{ text: 'Send 1 to 4096 characters of text.' }]
       return yield { state: 'TASK_STATE_REJECTED', parts }
     }
-    if (!turns.enter(principal)) return yield { state: 'TASK_STATE_REJECTED' }
+    if (!turns.enter(principal))
+      return yield replyUpdate('TASK_STATE_REJECTED', 'REJECTED: RATE_LIMITED')
     const contact = known(principal)
-    if (
-      !contact ||
-      !(contact.owner || tasks.started(principal, now() - DAY) <= peerTurnsPerDay)
-    ) {
+    if (!contact) {
       turns.leave(principal)
-      return yield { state: 'TASK_STATE_REJECTED' }
+      return yield replyUpdate('TASK_STATE_REJECTED', 'REJECTED: UNKNOWN_CONTACT')
+    }
+    if (!(contact.owner || tasks.started(principal, now() - DAY) <= peerTurnsPerDay)) {
+      turns.leave(principal)
+      return yield replyUpdate('TASK_STATE_REJECTED', 'REJECTED: RATE_LIMITED')
     }
     const rawTitle = message.metadata?.sessionTitle
     const title =
@@ -331,7 +345,7 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
       options.accept?.(turn)
     } catch {
       turns.leave(principal)
-      return yield { state: 'TASK_STATE_REJECTED' }
+      return yield replyUpdate('TASK_STATE_REJECTED', 'REJECTED: RECORD_FAILED')
     }
     const job: Job = {
       contact,

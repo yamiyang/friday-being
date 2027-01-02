@@ -71,6 +71,7 @@ type Active = {
   }
 
   key: string
+  id: string
   session: string
   actor: Actor
   events: Event[]
@@ -465,6 +466,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         actor,
         stop,
         key,
+        id,
         session,
         offset: 0,
         prefix: '',
@@ -521,7 +523,7 @@ export function runtimeFactory(library: typeof openLibrary) {
           if (cache.size > 16) cache.delete(cache.keys().next().value!)
         })
         .finally(() => {
-          active.delete(name)
+          if (active.get(name)?.key === key) active.delete(name)
           wake(name)
         })
       return live.done
@@ -603,7 +605,34 @@ export function runtimeFactory(library: typeof openLibrary) {
             mode: prior?.mode,
           }
           trace(name, 'turn.start', { session: item.session }, item.session, input.id)
-          await submit(input, false)
+          const wakeTimeout = Number(env.FRIDAY_BEING_WAKE_TIMEOUT_MS ?? 120000)
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            await Promise.race([
+              submit(input, false),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                  const live = active.get(name)!
+                  live.stop.abort()
+                  active.delete(name)
+                  db.prepare('UPDATE turns_v1 SET reply=? WHERE key=?').run(
+                    JSON.stringify(failed('TURN_TIMEOUT')),
+                    scope(input),
+                  )
+                  trace(
+                    name,
+                    'turn.timeout',
+                    { session: item.session, turn: input.id, timeoutMs: wakeTimeout },
+                    item.session,
+                    input.id,
+                  )
+                  reject(Error('WAKE_TIMEOUT'))
+                }, wakeTimeout)
+              }),
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
           const reply = read({ name, session: item.session, id: input.id }, 0)?.reply
           trace(
             name,
@@ -654,8 +683,16 @@ export function runtimeFactory(library: typeof openLibrary) {
           try {
             const bridge = groupBridgeFor(name)!
             const entries = await bridge.pending()
-            if (active.has(name) || channels.receiving(name)) {
-              trace(name, 'wake.busy', { reason: 'active', sessions: entries.map((entry) => sessionIdOf(entry.group.id)) })
+            const live = active.get(name)
+            const receiving = channels.receiving(name) === true
+            if (live || receiving) {
+              trace(name, 'wake.busy', {
+                reason: live ? 'active' : 'receiving',
+                turn: live?.id,
+                session: live?.session,
+                receiving,
+                sessions: entries.map((entry) => sessionIdOf(entry.group.id)),
+              })
               continue
             }
             backoffs.delete(name)
