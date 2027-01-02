@@ -126,6 +126,8 @@ test('memo store reopens persisted data after restart', () => {
   onTestFinished(() => reopened.close())
   expect(reopened.get('Rio', memo.id)).toMatchObject({ title: '重启后还在', notes: 'persist' })
   expect(reopened.active('Rio').map((entry) => entry.id)).toEqual([memo.id])
+  expect(reopened.inspect('Rio').memos.map((entry) => entry.title)).toEqual(['重启后还在'])
+  expect(reopened.inspect('Rio')).toMatchObject({ activeCount: 1, doneCount: 0 })
 })
 
 test('memo tools cover CRUD, validation, trace and Being isolation without approval', async () => {
@@ -285,4 +287,65 @@ test('memo tools reject title+notes over 200 code points on add and update', asy
     id: added.id, title: '', notes: '中'.repeat(101), status: '', priority: '', due: '', tags: '', links: '', session_id: '',
   })).rejects.toThrow('INVALID_ARGUMENTS')
   expect(store.get('Rio', added.id)).toMatchObject({ title: '😀'.repeat(100), notes: '中'.repeat(100) })
+})
+
+
+test('inspect returns active memo summary snapshot with counts and Being isolation', () => {
+  const { store } = setup()
+  expect(store.inspect('Rio')).toEqual({ memos: [], activeCount: 0, doneCount: 0 })
+  const pinned = store.add('Rio', {
+    title: '置顶任务', notes: '备注', priority: 5, due: '2027-01-05', tags: ['pinned'], sessionId: 'group:g1',
+  })
+  const urgent = store.add('Rio', { title: '高优先', priority: 1, due: '2027-01-03' })
+  for (let i = 0; i < 12; i++) store.add('Rio', { title: '普通' + i, priority: 3 })
+  const done1 = store.add('Rio', { title: '完成1', status: 'done' })
+  const done2 = store.add('Rio', { title: '完成2', status: 'done' })
+  store.add('Rio', { title: '归档', status: 'archived' })
+  store.add('Nova', { title: '别人的' })
+  const view = store.inspect('Rio')
+  expect(view.activeCount).toBe(14)
+  expect(view.doneCount).toBe(2)
+  expect(view.memos).toHaveLength(12)
+  expect(view.memos[0]).toEqual({
+    id: pinned.id,
+    title: '置顶任务',
+    notes: '备注',
+    status: 'todo',
+    priority: 5,
+    due: '2027-01-05',
+    tags: ['pinned'],
+    session_id: 'group:g1',
+    updated_at: expect.any(Number),
+  })
+  expect(view.memos[1]).toMatchObject({ id: urgent.id, title: '高优先', priority: 1, due: '2027-01-03' })
+  expect(JSON.stringify(view)).not.toContain('别人的')
+  expect(JSON.stringify(view)).not.toContain('归档')
+  expect(JSON.stringify(view)).not.toContain('完成1')
+  store.done('Rio', urgent.id)
+  store.archive('Rio', pinned.id)
+  const next = store.inspect('Rio')
+  expect(next.activeCount).toBe(12)
+  expect(next.doneCount).toBe(3)
+  expect(next.memos.map((memo) => memo.id)).not.toContain(urgent.id)
+  expect(next.memos.map((memo) => memo.id)).not.toContain(pinned.id)
+  expect(store.inspect('Nova')).toMatchObject({ activeCount: 1, doneCount: 0 })
+  void done1
+  void done2
+})
+
+test('inspect stays consistent during rapid memo CRUD', () => {
+  const { store } = setup()
+  for (let i = 0; i < 30; i++) {
+    const added = store.add('Rio', { title: 'rapid' + i, priority: (i % 5) + 1 })
+    const snapshot = store.inspect('Rio')
+    expect(snapshot.memos.length).toBe(Math.min(12, snapshot.activeCount))
+    if (snapshot.activeCount <= 12)
+      expect(snapshot.memos.some((memo) => memo.id === added.id)).toBe(true)
+    if (i % 3 === 0) store.update('Rio', added.id, { status: 'doing', notes: 'working' })
+    if (i % 2 === 0) store.done('Rio', added.id)
+  }
+  const final = store.inspect('Rio')
+  expect(final.activeCount).toBe(15)
+  expect(final.doneCount).toBe(15)
+  expect(final.memos).toHaveLength(12)
 })

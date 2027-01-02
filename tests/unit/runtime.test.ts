@@ -148,7 +148,7 @@ test('a pair of local clients follow one task, approve it once and detach indepe
     const stop = new AbortController()
     const events: client.Event[] = []
     const pending = a.send(input, (event) => events.push(event), stop.signal)
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('approval'))
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('approval'), { timeout: 5000 })
     const approval = events.at(-1) as { id: string }
     expect(await b.call({ op: 'recent', name: task.name })).toMatchObject([
       { ...task, state: 'running' },

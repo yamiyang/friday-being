@@ -261,6 +261,33 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     return memo
   }
   let closed = false
+  function inspect(being: string) {
+    db.exec('BEGIN')
+    try {
+      const memos = query(being, 'active')
+        .slice(0, 12)
+        .map(({ id, title, notes, status, priority, due, tags, session_id, updated_at }) => ({
+          id,
+          title,
+          notes,
+          status,
+          priority,
+          due,
+          tags,
+          session_id,
+          updated_at,
+        }))
+      const activeCount = Number(
+        (db.prepare("SELECT COUNT(*) AS n FROM memos WHERE being=? AND status IN ('todo','doing')").get(being) as { n: number }).n,
+      )
+      const doneCount = Number(
+        (db.prepare("SELECT COUNT(*) AS n FROM memos WHERE being=? AND status='done'").get(being) as { n: number }).n,
+      )
+      return { memos, activeCount, doneCount }
+    } finally {
+      db.exec('COMMIT')
+    }
+  }
   return {
     add,
     get,
@@ -268,6 +295,7 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     list,
     search,
     update,
+    inspect,
     done: (being: string, id: string) => update(being, id, { status: 'done' }),
     archive: (being: string, id: string) => update(being, id, { status: 'archived' }),
     restore: (being: string, id: string) => update(being, id, { status: 'todo' }),
