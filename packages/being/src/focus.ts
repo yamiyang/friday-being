@@ -68,7 +68,7 @@ export function pendingFingerprint(items: readonly PendingItem[], memos: readonl
       .map((item) => [item.session, item.kind, item.at, item.urgent === true, item.text])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || Number(a[2]) - Number(b[2])),
     memos
-      .map((memo) => [memo.id, memo.status, memo.title, memo.priority, memo.due, memo.tags, memo.session_id, memo.updated_at])
+      .map((memo) => [memo.id, memo.scope, memo.status, memo.title, memo.priority, memo.due, memo.tags, memo.session_id, memo.updated_at])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   )
 }
@@ -79,10 +79,12 @@ function withMemos(draft: FocusDraft, memos: readonly Memo[] = []): FocusDraft {
   for (const memo of memos) {
     if (memo.status !== 'todo' && memo.status !== 'doing') continue
     const line = memoLine(memo)
+    if (memo.scope === 'being') {
+      if (!globalNotes.includes(line) && globalNotes.length < 12) globalNotes.push(line)
+      continue
+    }
     const slice = memo.session_id ? sessions.get(memo.session_id) : undefined
-    if (slice) {
-      if (!slice.memories.includes(line)) slice.memories = [line, ...slice.memories].slice(0, 6)
-    } else if (!globalNotes.includes(line) && globalNotes.length < 12) globalNotes.push(line)
+    if (slice && !slice.memories.includes(line)) slice.memories = [line, ...slice.memories].slice(0, 6)
   }
   return { ...draft, globalNotes, sessions: [...sessions.values()] }
 }
@@ -132,7 +134,7 @@ const system = [
   'Return only JSON with exactly these fields: globalNotes (string[]), defer (session id string[]), sessions (array of {session, priority 0-3, summary, suggestion, memories string[], scores:{interest 0-1, saturation 0-1, relevance 0-1}, pollAfterMs 30000-120000, nextCheckAt}).',
   'Include only sessions present in pending. Prioritize urgent A2A, mentions and owner messages. Defer sessions that can wait.',
   'Score each session: high interest/relevance and low discussion saturation schedule near 30000ms; high saturation or low interest schedule near 120000ms. nextCheckAt must be between now+30000 and now+120000.',
-  'Active memos are high-priority commitments: put memos matching a pending session into that slice memories, and other active memos into globalNotes; never include done or archived memos.',
+  'Active memos are high-priority commitments: being-scope global memos go into globalNotes; session-scope memos only go into the slice of their matching pending session and must never be put into globalNotes or another session; never include done or archived memos.',
 ].join(' ')
 
 function parseScores(value: unknown): FocusScores | undefined {

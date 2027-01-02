@@ -679,7 +679,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         const identities = groupBeings(env, store.list()).filter(
           (identity) => !deleting.has(identity.name),
         )
-        const plans: { identity: Identity; items: PendingItem[]; memos: readonly Memo[] }[] = []
+        const plans: { identity: Identity; items: PendingItem[] }[] = []
         for (const identity of identities) {
           const name = identity.name
           const backoff = backoffs.get(name)
@@ -709,7 +709,7 @@ export function runtimeFactory(library: typeof openLibrary) {
             })
             const items = plugin.syncPending(entries)
             if (items.length)
-              plans.push({ identity, items, memos: store.memo.active(name, 12) })
+              plans.push({ identity, items })
           } catch (error) {
             const failures = (backoff?.failures ?? 0) + 1
             const until = clock() + Math.min(30000, 1000 * 2 ** (failures - 1))
@@ -722,7 +722,8 @@ export function runtimeFactory(library: typeof openLibrary) {
           const items = plan.items.filter(urgent)
           if (!items.length) continue
           try {
-            await wakeBeing(plan.identity, items, plan.memos)
+            const memos = store.memo.activeForSessions(plan.identity.name, items.map((item) => item.session), 12)
+            await wakeBeing(plan.identity, items, memos)
           } catch (error) {
             trace(plan.identity.name, 'wake.error', { error: String(error), urgent: true })
           }
@@ -731,7 +732,8 @@ export function runtimeFactory(library: typeof openLibrary) {
           const items = plan.items.filter((item) => !urgent(item))
           if (!items.length) continue
           try {
-            await wakeBeing(plan.identity, items, plan.memos)
+            const memos = store.memo.activeForSessions(plan.identity.name, items.map((item) => item.session), 12)
+            await wakeBeing(plan.identity, items, memos)
           } catch (error) {
             trace(plan.identity.name, 'wake.error', { error: String(error), urgent: false })
           }

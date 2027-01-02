@@ -531,6 +531,7 @@ test('scheduled wakes wait until nextCheckAt and reuse cached focus', async () =
 const memo = (over: Partial<Memo> = {}): Memo => ({
   id: 'm1',
   being: 'Rio',
+  scope: 'session',
   title: '会议准备',
   notes: '',
   status: 'todo',
@@ -549,10 +550,11 @@ test('active memos are injected into matching focus slices and globalNotes, excl
   const pending = [item({ session: 'group:g1', kind: 'group' })]
   const memos = [
     memo({ id: 'm1', session_id: 'group:g1', title: '会议准备', tags: ['pinned'], due: '2027-01-03' }),
-    memo({ id: 'm2', session_id: 'other', title: '全局任务', status: 'doing' }),
+    memo({ id: 'm2', session_id: 'other', title: '其他会话任务', status: 'doing' }),
     memo({ id: 'm3', status: 'done', title: '完成' }),
     memo({ id: 'm4', status: 'archived', title: '归档' }),
-    memo({ id: 'm5', title: '无会话任务' }),
+    memo({ id: 'm5', scope: 'being', session_id: null, title: '全局任务' }),
+    memo({ id: 'm6', session_id: null, title: '无会话会话任务' }),
   ]
   const focus = fallbackFocus(pending, { now: () => 100, ttlMs: 1000, memos })
   expect(focus.fingerprint).toBe(pendingFingerprint(pending, memos))
@@ -560,17 +562,23 @@ test('active memos are injected into matching focus slices and globalNotes, excl
   expect(focus.sessions[0]!.memories[0]).toContain('会议准备')
   expect(focus.sessions[0]!.memories[0]).toContain('pinned')
   expect(focus.globalNotes.join('\n')).toContain('全局任务')
-  expect(focus.globalNotes.join('\n')).toContain('无会话任务')
+  expect(focus.globalNotes.join('\n')).toContain('[being]')
+  expect(JSON.stringify(focus)).not.toContain('其他会话任务')
+  expect(JSON.stringify(focus)).not.toContain('无会话会话任务')
   expect(JSON.stringify(focus)).not.toContain('完成')
   expect(JSON.stringify(focus)).not.toContain('归档')
+  expect(fallbackFocus(pending, { now: () => 100, memos: [memo({ scope: 'being', title: '全局变化' })] }).fingerprint)
+    .not.toBe(pendingFingerprint(pending, [memo({ scope: 'being', title: '全局变化', status: 'done' })]))
+  expect(pendingFingerprint(pending, [memo({ id: 'x', scope: 'session', session_id: 'group:g1' })]))
+    .not.toBe(pendingFingerprint(pending, [memo({ id: 'x', scope: 'being', session_id: 'group:g1' })]))
 
   // Duplicate memo lines are not repeated; slice memories cap at 6 and globalNotes cap at 12.
   const many = [
     ...Array.from({ length: 9 }, (_, i) => memo({ id: 's' + i, title: 'slice' + i, session_id: 'group:g1' })),
-    ...Array.from({ length: 15 }, (_, i) => memo({ id: 'g' + i, title: 'global' + i })),
+    ...Array.from({ length: 15 }, (_, i) => memo({ id: 'g' + i, scope: 'being', title: 'global' + i })),
     memo({ id: 's0', title: 'slice0', session_id: 'group:g1' }),
     memo({ id: 's5', title: 'slice5', session_id: 'group:g1' }),
-    memo({ id: 'g0', title: 'global0' }),
+    memo({ id: 'g0', scope: 'being', title: 'global0' }),
   ]
   const capped = fallbackFocus(pending, { now: () => 100, memos: many })
   expect(capped.sessions[0]!.memories).toHaveLength(6)
@@ -581,7 +589,7 @@ test('subconscious receives active memos and model focus still includes them det
   const pending = [item({ session: 'group:g1', kind: 'group' })]
   const memos = [
     memo({ id: 'm1', session_id: 'group:g1', title: '会议准备', due: '2027-01-03' }),
-    memo({ id: 'm2', title: '全局任务', status: 'doing' }),
+    memo({ id: 'm2', scope: 'being', title: '全局任务', status: 'doing' }),
     memo({ id: 'm3', title: '完成', status: 'done' }),
   ]
   let seen: any

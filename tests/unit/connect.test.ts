@@ -587,10 +587,15 @@ test('A2A cancelled guest turn publishes explicit canceled state and releases gu
 })
 
 
-test('A2A peer uses the same Being memo store and sees the high-priority memo prompt', async () => {
+test('A2A peer uses the same Being memo store with session isolation and the high-priority memo prompt', async () => {
   const { being, library, transport, options, hear } = setup({ FRIDAY_BEING_BODY: 'none' }, true)
   await being.connect(options)
   const ownerMemo = library.memo.add('River', { title: '主人任务', priority: 1, sessionId: 'owner-session' })
+  const globalMemo = library.memo.add('River', { title: '全局任务', scope: 'being', priority: 2 })
+  transport.mockResolvedValueOnce(text('hello'))
+  expect(await hear('bob', 'hello', { contextId: 'ctx-peer' })).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'hello' })
+  const peerSession = being.sessions.list()[0]!.id
+  const peerMemo = library.memo.add('River', { title: '对端会话任务', sessionId: peerSession, priority: 3 })
   transport
     .mockResolvedValueOnce(
       tool({
@@ -601,22 +606,32 @@ test('A2A peer uses the same Being memo store and sees the high-priority memo pr
       }),
     )
     .mockResolvedValueOnce(text('peer saved'))
-  expect(await hear('bob', '帮我记一下')).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'peer saved' })
-  const memos = library.memo.list('River')
-  expect(memos.map((memo) => memo.title)).toEqual(expect.arrayContaining(['主人任务', 'peer任务']))
+  expect(await hear('bob', '帮我记一下', { contextId: 'ctx-peer' })).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'peer saved' })
+  const peerMemos = library.memo.list('River', { session: peerSession, status: 'all' })
+  expect(peerMemos.map((memo) => memo.title)).toEqual(expect.arrayContaining(['对端会话任务', 'peer任务']))
+  expect(peerMemos.map((memo) => memo.title)).not.toContain('主人任务')
+  expect(peerMemos.map((memo) => memo.title)).not.toContain('全局任务')
+  expect(library.memo.list('River', { scope: 'being' }).map((memo) => memo.id)).toEqual([globalMemo.id])
+  expect(library.memo.list('River', { session: 'owner-session' }).map((memo) => memo.id)).toEqual([ownerMemo.id])
   expect(library.memo.get('River', ownerMemo.id)?.title).toBe('主人任务')
-  const peerBody = JSON.parse(String(transport.mock.calls[0]![1]!.body))
+  const peerBody = JSON.parse(String(transport.mock.calls[1]![1]!.body))
   const peerSystem = peerBody.messages.find((message: any) => message.role === 'system')
   expect(peerBody.messages[0].role).toBe('system')
   expect(peerSystem.content).toContain('MEMO POLICY (HIGH PRIORITY')
   expect(peerSystem.content).toContain('RAM')
   expect(peerSystem.content).toContain('硬盘')
-  expect(peerSystem.content).toContain('主人任务')
+  expect(peerSystem.content).toContain('对端会话任务')
+  expect(peerSystem.content).toContain('全局任务')
+  expect(peerSystem.content).not.toContain('主人任务')
   const peerNonSystem = JSON.stringify(peerBody.messages.filter((message: any) => message.role !== 'system'))
   expect(peerNonSystem).not.toContain('MEMO POLICY (HIGH PRIORITY')
   expect(peerNonSystem).not.toContain('主人任务')
+  expect(peerNonSystem).not.toContain('对端会话任务')
   const peerRaw = JSON.stringify(peerBody)
   expect(peerRaw.indexOf('MEMO POLICY (HIGH PRIORITY')).toBeLessThan(peerRaw.indexOf('directory'))
-  // The peer-created memo is stored under the same Being, not a separate contact namespace.
-  expect(memos.find((memo) => memo.title === 'peer任务')?.being).toBe('River')
+  // The peer-created memo is stored under the same Being, bound to the peer session.
+  expect(peerMemos.find((memo) => memo.title === 'peer任务')).toMatchObject({
+    being: 'River', scope: 'session', session_id: peerSession,
+  })
+  void peerMemo
 })
