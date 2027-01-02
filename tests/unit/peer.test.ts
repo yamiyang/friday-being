@@ -44,7 +44,7 @@ function setup() {
   return { db, person }
 }
 
-test('a peer meets the named Being without its persona, memories, team notes or inner state', async () => {
+test('a peer meets the named Being without its persona, memories, team notes or private tools', async () => {
   const { person } = setup()
   const model = script('hello Bob')
   const before = person.psyche()
@@ -52,11 +52,11 @@ test('a peer meets the named Being without its persona, memories, team notes or 
   expect(result).toMatchObject({ status: 'completed', output: 'hello Bob' })
   const [input] = model.inputs
   expect(JSON.stringify(input)).not.toContain('secret')
-  expect(input!.tools).toEqual([])
+  expect(input!.tools).toEqual(['session.current', 'session.rename'])
   expect(input!.system).toContain('Friday')
   expect(input!.context).toContain('Bob')
-  expect(input!.reasoningEffort).toBeUndefined()
-  expect(person.psyche()).toEqual(before)
+  expect(input!.reasoningEffort).toBeDefined()
+  expect(person.psyche()).not.toEqual(before)
   model.verify()
 })
 
@@ -152,4 +152,41 @@ test('host tools join a turn and a write still needs the host review', async () 
   await person.send({ ...owner, event: '2' }, model.provider, undefined, { tools })
   expect(sent).toEqual(['hi'])
   model.verify()
+})
+
+
+test('a peer reads and renames only its current session through the bound tools', async () => {
+  const { person } = setup()
+  const model = script(
+    (input) => {
+      expect(input.tools).toEqual(['session.current', 'session.rename'])
+      return { kind: 'tool', action: { name: 'session.current', args: {} } }
+    },
+    (input) => {
+      const result = JSON.parse(input.history[0]!.result)
+      expect(result.session.title).toBe('Bob')
+      expect(result.self.role).toBe('participant')
+      return { kind: 'tool', action: { name: 'session.rename', args: { title: 'Trip' } } }
+    },
+    'done',
+  )
+  const result = await person.send({ ...peer, user: 'hi', event: 'e' }, model.provider)
+  expect(result).toMatchObject({ status: 'completed', output: 'done' })
+  expect(person.sessions.get('bob')!.title).toBe('Trip')
+  model.verify()
+})
+
+
+test('a peer tool call notices a policy change during the turn', async () => {
+  const { person } = setup()
+  const model = script(
+    () => {
+      person.grantTeam(false)
+      return { kind: 'tool', action: { name: 'session.current', args: {} } }
+    },
+    'done',
+  )
+  const result = await person.send({ ...peer, user: 'hi', event: 'e' }, model.provider)
+  expect(result).toMatchObject({ status: 'invalidated' })
+  expect(model.inputs).toHaveLength(1)
 })

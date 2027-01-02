@@ -28,7 +28,7 @@ type Control =
   | { op: 'sessions.list'; name: string }
   | { op: 'sessions.read'; name: string; session: string }
   | { op: 'sessions.stop'; name: string; session: string }
-  | { op: 'sessions.interject'; name: string; session: string; text: string }
+  | { op: 'sessions.interject'; name: string; session: string; text: string; to?: string }
   | { op: 'sessions.rename'; name: string; session: string; title: string }
 type Response<T extends Control> = T extends { op: 'mailbox' }
   ? Awaited<ReturnType<Runtime['channels']['mailbox']>>
@@ -103,7 +103,7 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
     case 'sessions.stop':
       return rt.sessions.stop(c.name, c.session)
     case 'sessions.interject':
-      return rt.sessions.interject(c.name, c.session, c.text)
+      return rt.sessions.interject(c.name, c.session, c.text, c.to)
     case 'sessions.rename':
       return rt.sessions.rename(c.name, c.session, c.title)
     default:
@@ -231,8 +231,8 @@ export function runtimeClient(home: string) {
       list: (name: string) => call({ op: 'sessions.list', name }),
       read: (name: string, session: string) => call({ op: 'sessions.read', name, session }),
       stop: (name: string, session: string) => call({ op: 'sessions.stop', name, session }),
-      interject: (name: string, session: string, text: string) =>
-        call({ op: 'sessions.interject', name, session, text }),
+      interject: (name: string, session: string, text: string, to?: string) =>
+        call({ op: 'sessions.interject', name, session, text, ...(to ? { to } : {}) }),
       rename: (name: string, session: string, title: string) =>
         call({ op: 'sessions.rename', name, session, title }),
     },

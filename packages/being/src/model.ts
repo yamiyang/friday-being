@@ -13,7 +13,9 @@ import { join } from 'node:path'
 import { openAICompatible } from '@kinyo/harness'
 
 /** The owner's saved OpenAI-compatible destination. Stored locally, never returned with its key. */
-export type ModelProfile = { baseURL: string; model: string; apiKey: string }
+export type ModelEndpoint = { baseURL: string; model: string; apiKey: string }
+/** The optional auxiliary model (critic, appraisal, background organisation) falls back to the main one. */
+export type ModelProfile = ModelEndpoint & { auxiliary?: ModelEndpoint }
 export type ModelConfig = ModelProfile & {
   stream?: boolean
   tokenParameter?: 'max_tokens' | 'max_completion_tokens'
@@ -25,9 +27,12 @@ export type Keychain = (service: string, account: string) => string
 const invalid = () => Error('INVALID_MODEL')
 const maxProfile = 16384
 
-function validateProfile(value: unknown): ModelProfile {
+function validateEndpoint(value: unknown, fallback?: ModelEndpoint): ModelEndpoint {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid()
-  const { baseURL, model, apiKey } = value as Record<string, unknown>
+  const raw = value as Record<string, unknown>
+  const baseURL = raw.baseURL === undefined ? fallback?.baseURL : raw.baseURL
+  const apiKey = raw.apiKey === undefined ? fallback?.apiKey : raw.apiKey
+  const { model } = raw
   if (
     typeof baseURL !== 'string' ||
     typeof model !== 'string' ||
@@ -46,6 +51,31 @@ function validateProfile(value: unknown): ModelProfile {
   }
   if (model.includes(apiKey) || baseURL.includes(apiKey)) throw invalid()
   return { baseURL, model, apiKey }
+}
+
+export function validateAuxiliary(value: unknown, fallback: ModelEndpoint): ModelEndpoint | undefined {
+  return value === undefined ? undefined : validateEndpoint(value, fallback)
+}
+
+function validateProfile(value: unknown): ModelProfile {
+  const main = validateEndpoint(value)
+  const auxiliary = validateAuxiliary((value as Record<string, unknown>).auxiliary, main)
+  return { ...main, ...(auxiliary ? { auxiliary } : {}) }
+}
+
+/** Strip the auxiliary block before passing options to the main provider. */
+export function mainModel<T extends { auxiliary?: unknown }>(config: T): Omit<T, 'auxiliary'> {
+  const { auxiliary, ...rest } = config
+  void auxiliary
+  return rest
+}
+
+/** Resolve the auxiliary destination, falling back to the main model. */
+export function auxiliaryModel<T extends ModelEndpoint & { auxiliary?: ModelEndpoint }>(
+  config: T,
+): Omit<T, 'auxiliary'> {
+  const { auxiliary, ...rest } = config
+  return { ...rest, ...(auxiliary ?? { baseURL: config.baseURL, model: config.model, apiKey: config.apiKey }) }
 }
 
 function location(home: string) {
@@ -92,10 +122,10 @@ export function readModelProfile(home: string): ModelProfile | undefined {
 
 export function saveModelProfile(
   home: string,
-  input: { baseURL: unknown; model: unknown; apiKey?: unknown },
+  input: { baseURL: unknown; model: unknown; apiKey?: unknown; auxiliary?: unknown },
 ): ModelProfile {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid()
-  const { baseURL, model, apiKey } = input as Record<string, unknown>
+  const { baseURL, model, apiKey, auxiliary } = input as Record<string, unknown>
   if (typeof baseURL !== 'string' || typeof model !== 'string') throw invalid()
   if (apiKey !== undefined && typeof apiKey !== 'string') throw invalid()
   let key = typeof apiKey === 'string' ? apiKey : ''
@@ -104,7 +134,12 @@ export function saveModelProfile(
     if (!saved || saved.baseURL !== baseURL.trim()) throw Error('MODEL_KEY_REQUIRED')
     key = saved.apiKey
   }
-  const profile = validateProfile({ baseURL: baseURL.trim(), model: model.trim(), apiKey: key })
+  const profile = validateProfile({
+    baseURL: baseURL.trim(),
+    model: model.trim(),
+    apiKey: key,
+    ...(auxiliary === undefined ? {} : { auxiliary }),
+  })
   const root = directory(home)
   const file = join(root, 'model.json')
   const temp = file + '.' + randomUUID()

@@ -10,11 +10,13 @@ import {
 } from '@kinyo/harness'
 import type { Social } from './social.js'
 import { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, text } from './store.js'
 import { images } from './images.js'
 import type { Identity, Provider, Event, Reply, openLibrary } from './client.js'
+import type { SessionSummary } from './conversations.js'
 
 export interface TurnKey {
   name: string
@@ -37,6 +39,7 @@ export interface Submission extends TurnKey {
     tools: Omit<HostTool, 'execute' | 'inspect'>[]
   }
   mode?: '--trust' | '--no-body'
+  replyTo?: string
 }
 type Receipt = {
   id: string
@@ -264,7 +267,75 @@ export function runtimeFactory(library: typeof openLibrary) {
         reply: JSON.parse(String(row.reply)) as Reply | null,
       }
     }
-    function submit(input: Submission) {
+    const last = new Map<string, Submission>()
+    const waiting = new Map<string, Set<string>>()
+    const wakers = new Map<string, ReturnType<typeof setTimeout>>()
+    function trigger(name: string, session: string): boolean {
+      const prior = last.get(name)
+      let identity = prior?.identity
+      if (!identity) {
+        const store = library(home, env)
+        try {
+          identity = store.list().find((item) => item.name === name)
+        } finally {
+          store.close()
+        }
+      }
+      if (!identity) return false
+      const input: Submission = {
+        name,
+        session,
+        id: 'interject:' + randomUUID(),
+        identity,
+        message: `Owner interjected in session ${session}. Read the owner.interjections context and respond in this same session.`,
+        cwd: prior?.cwd ?? home,
+        model: prior?.model,
+        localExec: prior?.localExec,
+        criticTokens: prior?.criticTokens,
+        mode: prior?.mode,
+        replyTo: 'owner',
+      }
+      // A rejected wake leaves its message pending; do not surface it as unhandled.
+      void Promise.resolve()
+        .then(() => submit(input, false))
+        .catch(Boolean)
+      return true
+    }
+    function wake(name: string) {
+      if (active.has(name) || channels.receiving(name)) return
+      const sessions = waiting.get(name)
+      if (!sessions) return
+      const session = sessions.values().next().value!
+      sessions.delete(session)
+      if (!sessions.size) waiting.delete(name)
+      trigger(name, session)
+    }
+    function later(name: string) {
+      if (wakers.has(name)) return
+      const timer = setTimeout(() => {
+        wakers.delete(name)
+        wake(name)
+        if (waiting.has(name)) later(name)
+      }, 20)
+      wakers.set(name, timer)
+    }
+    function interjectTrigger(name: string, session: string, summary: SessionSummary) {
+      if (summary.kind === 'human') return
+      const self = summary.participants.find(
+        (actor) => actor.kind === 'agent' && actor.principalId === 'owner',
+      )
+      const role = summary.members.find((member) => member.actorId === self?.id)?.role
+      if (!self || role !== 'participant') return
+      if (active.has(name) || channels.receiving(name)) {
+        const sessions = waiting.get(name) ?? new Set<string>()
+        sessions.add(session)
+        waiting.set(name, sessions)
+        later(name)
+        return
+      }
+      trigger(name, session)
+    }
+    function submit(input: Submission, recordUser = true) {
       const { name, session, id, message, cwd, identity, mode, model, localExec } = input
       const key = scope(input)
       if (identity.name !== name) throw Error('INVALID_IDENTITY')
@@ -287,6 +358,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       }
       if (active.has(name)) throw Error('BUSY')
       const actor = resident(input)
+      last.set(name, input)
       db.prepare("INSERT INTO turns_v1 VALUES(?,?,?,?,?,'[]',NULL)").run(
         key,
         name,
@@ -340,6 +412,8 @@ export function runtimeFactory(library: typeof openLibrary) {
               input.channel ? proxy(live, input.channel) : channels.channel(name, input.device),
               plugins.tools({ name, device: input.device ?? channels.owner(name) }),
               attachments,
+              recordUser,
+              input.replyTo,
             )
           } catch {
             reply = failed('RUN_FAILED')
@@ -357,6 +431,7 @@ export function runtimeFactory(library: typeof openLibrary) {
         })
         .finally(() => {
           active.delete(name)
+          wake(name)
         })
       return live.done
     }
@@ -382,8 +457,17 @@ export function runtimeFactory(library: typeof openLibrary) {
           if (running) live!.stop.abort()
           return withSessions(name, (store) => store.stop(session)) || running
         },
-        interject: (name: string, session: string, value: string) =>
-          withSessions(name, (store) => store.interject(session, value)),
+        interject(name: string, session: string, value: string, to?: string) {
+          const target = to ?? name
+          if (target !== name && target !== 'owner') throw Error('INVALID_TARGET')
+          const { message, summary } = withSessions(name, (store) => {
+            const summary = store.get(session)
+            const message = store.interject(session, value, target)
+            return { message, summary: summary! }
+          })
+          if (target === name) interjectTrigger(name, session, summary)
+          return message
+        },
         rename: (name: string, session: string, title: string) =>
           withSessions(name, (store) => store.rename(session, title)),
       },
@@ -446,6 +530,8 @@ export function runtimeFactory(library: typeof openLibrary) {
         }
       },
       async close() {
+        for (const timer of wakers.values()) clearTimeout(timer)
+        wakers.clear()
         for (const entry of active.values()) entry.stop.abort()
         await Promise.all([...active.values()].map((entry) => entry.done))
         await channels.close()
