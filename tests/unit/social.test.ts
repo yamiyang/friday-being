@@ -31,7 +31,24 @@ const person = (id: string, extra: Partial<Person> = {}): Person => ({
   ...extra,
 })
 const done = (output = 'ok'): Outcome => ({ status: 'completed', output, usage: 1 })
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+const settle = () => new Promise((resolve) => setTimeout(resolve, 15))
+async function awaitTask(
+  db: DatabaseSync,
+  space: string,
+  principal: string,
+  id: string,
+  state: string,
+) {
+  for (let i = 0; i < 200; i++) {
+    const row = db
+      .prepare('SELECT payload FROM a2a_v1 WHERE space=? AND principal=? AND id=?')
+      .get(space, principal, id) as { payload?: string } | undefined
+    const task = row?.payload ? (JSON.parse(row.payload) as Task) : undefined
+    if (task?.status.state === state) return task
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw Error('TASK_STATE_TIMEOUT:' + state)
+}
 const never = new AbortController().signal
 
 // An in-memory relay. The sender identity comes from the wire and never from content.
@@ -53,11 +70,36 @@ function wire(endToEnd = true) {
     },
     authorize: (contact, request) => port(contact).authorize(self, request),
   })
-  const client = (from: string, to: string) =>
+  const raw = (from: string, to: string) =>
     createClient(async function* (body, signal) {
       yield* channel(from).call(to, body, signal ?? new AbortController().signal)
     })
-  return { channel, client, port, stopped }
+  const client = (from: string, to: string) => {
+    const inner = raw(from, to)
+    const ended = (state: string) =>
+      ['COMPLETED', 'FAILED', 'CANCELED', 'REJECTED', 'INPUT_REQUIRED', 'AUTH_REQUIRED'].includes(
+        state.slice('TASK_STATE_'.length),
+      )
+    return {
+      ...inner,
+      async send(request: Parameters<typeof inner.send>[0], signal?: AbortSignal) {
+        const response = await inner.send(request, signal)
+        let task = response.task
+        if (
+          !task ||
+          request.configuration?.returnImmediately ||
+          ended(task.status.state)
+        )
+          return response
+        for (;;) {
+          await settle()
+          task = await inner.get(task.id, undefined, signal)
+          if (ended(task.status.state)) return { task }
+        }
+      },
+    }
+  }
+  return { channel, client, raw, port, stopped }
 }
 type Setup = Partial<SocialOptions> & { db?: DatabaseSync }
 async function open(
@@ -382,7 +424,32 @@ test('canceling reaches a running turn and removes a waiting one', async () => {
   await settle()
   expect((await bob.cancel(second)).status.state).toBe('TASK_STATE_CANCELED')
   expect((await bob.cancel(first)).status.state).toBe('TASK_STATE_CANCELED')
+  await expect(bob.cancel('missing')).rejects.toThrow()
   expect(started).toEqual(['first'])
+})
+
+test('a throwing turn publishes failed and an aborted throw publishes canceled', async () => {
+  const db = new DatabaseSync(':memory:')
+  const net = wire()
+  const { social } = await open(net, 'me', [person('bob')], {
+    db,
+    respond: async ({ user }, _, signal) => {
+      if (user === 'fail') throw Error('boom')
+      await new Promise((_, reject) => {
+        if (signal.aborted) reject(Error('aborted'))
+        else signal.addEventListener('abort', () => reject(Error('aborted')), { once: true })
+      })
+      return { status: 'cancelled', usage: 0 }
+    },
+  })
+  const bob = net.client('bob', 'me')
+  const failed = await bob.send(say('fail'))
+  await awaitTask(db, 'me', 'bob', failed.task!.id, 'TASK_STATE_FAILED')
+  const running = await bob.send({ ...say('cancel'), configuration: { returnImmediately: true } })
+  await settle()
+  const canceled = await bob.cancel(running.task!.id)
+  expect(canceled.status.state).toBe('TASK_STATE_CANCELED')
+  await social.close()
 })
 
 test('each outcome maps to one task state without private details', async () => {
@@ -936,21 +1003,28 @@ test('a person receives a message without an immediate reply', async () => {
 
 test('closing stops every channel, cancels turns and refuses new work', async () => {
   const net = wire()
+  const db = new DatabaseSync(':memory:')
   let aborted = false
   const { social } = await open(net, 'me', [person('bob')], {
+    db,
     respond: async (_, __, signal) => {
-      await new Promise((resolve) => signal.addEventListener('abort', resolve))
+      await new Promise((resolve) => {
+        if (signal.aborted) resolve(undefined)
+        else signal.addEventListener('abort', resolve, { once: true })
+      })
       aborted = true
       return { status: 'cancelled', usage: 0 }
     },
   })
-  const sending = net.client('bob', 'me').send(say('x'))
+  const sent = await net.raw('bob', 'me').send(say('x'))
   await settle()
   await social.close()
   await social.close()
   expect(aborted).toBe(true)
   expect(net.stopped).toEqual(['me'])
-  expect((await sending).task!.status.state).toBe('TASK_STATE_FAILED')
+  expect(
+    (await awaitTask(db, 'me', 'bob', sent.task!.id, 'TASK_STATE_FAILED')).status.state,
+  ).toBe('TASK_STATE_FAILED')
   await expect(net.client('bob', 'me').send(say('y'))).rejects.toThrow('CLOSED')
   expect(await net.port('me').authorize('bob', { challenge, path: ['bob'] })).toBeUndefined()
 })
@@ -986,22 +1060,24 @@ test('a plain channel is refused in both directions until the user accepts it', 
 
 test('a contact removed while waiting gets no turn', async () => {
   const net = wire()
+  const db = new DatabaseSync(':memory:')
   const people = [person('bob'), person('eve')]
   let finish = () => {}
   const { turns } = await open(net, 'me', people, {
+    db,
     respond: async (turn) => {
       turns.push(turn)
       await new Promise<void>((resolve) => (finish = resolve))
       return done()
     },
   })
-  const first = net.client('bob', 'me').send(say('1'))
-  const second = net.client('eve', 'me').send(say('2'))
+  const first = net.raw('bob', 'me').send(say('1'))
+  const second = net.raw('eve', 'me').send(say('2'))
   await settle()
   people.pop()
   finish()
   await first
-  expect((await second).task!.status.state).toBe('TASK_STATE_REJECTED')
+  await awaitTask(db, 'me', 'eve', (await second).task!.id, 'TASK_STATE_REJECTED')
   expect(turns.map((turn) => turn.user)).toEqual(['1'])
 })
 
@@ -1296,14 +1372,37 @@ test('contact.send carries the local session title in A2A metadata', async () =>
       },
     },
   ]
-  const { channel, requests } = remote(completed, completed)
+  const done = Array.from({ length: 6 }, () => completed)
+  const { channel, requests } = remote(...done)
   const { social } = await open(wire(), 'me', [person('bob')], {
     channels: [channel],
     title: (session) => (session === 's' ? 'Trip' : undefined),
   })
   const send = tool(social, 'contact.send')
   await send({ to: 'bob', text: 'hi' }, { session: 's' })
-  await send({ to: 'bob', text: 'hi' }, { session: 'other' })
+  await send({ to: 'bob', text: 'plan the trip' }, { session: 'other' })
+  await send({ to: 'bob', text: 'hi', title: 'Explicit title' }, { session: 's' })
+  await expect(send({ to: 'bob', text: 'hi', title: ' ' }, { session: 's' })).rejects.toThrow(
+    'INVALID_ARGUMENTS',
+  )
   expect(requests[0]!.params.message!.metadata).toEqual({ sessionTitle: 'Trip' })
-  expect(requests[1]!.params.message!.metadata).toBeUndefined()
+  expect(requests[1]!.params.message!.metadata).toEqual({ sessionTitle: 'plan the trip' })
+  expect(requests[2]!.params.message!.metadata).toEqual({ sessionTitle: 'Explicit title' })
+})
+
+test('an accept failure rejects the inbound task before any turn runs', async () => {
+  const db = new DatabaseSync(':memory:')
+  const net = wire()
+  const { social, turns } = await open(net, 'me', [person('bob')], {
+    db,
+    accept: () => {
+      throw Error('refused')
+    },
+  })
+  const sent = await net.raw('bob', 'me').send(say('hello'))
+  expect(
+    (await awaitTask(db, 'me', 'bob', sent.task!.id, 'TASK_STATE_REJECTED')).status.state,
+  ).toBe('TASK_STATE_REJECTED')
+  expect(turns).toEqual([])
+  await social.close()
 })

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as client from '../../packages/being/src/client.js'
+import { openSessions } from '../../packages/being/src/conversations.js'
 
 const model = { baseURL: 'https://example.invalid', apiKey: 'fixture-key', model: 'tiny' }
 const identity = { name: 'Rio', gender: '', persona: 'reader' }
@@ -642,8 +643,20 @@ test('a native channel stays live without a submitting client, refreshes once an
         message: { role: 'ROLE_USER', messageId: 'msg', parts: [{ text: 'private hello' }] },
       },
     })
-    expect(await port.receive('owner', body, '1.0')).toContain('from Rio')
-    expect(await port.receive('owner', body, '1.0')).toContain('from Rio')
+    const deliver = async () => {
+      const raw = await port.receive('owner', body, '1.0')
+      const response = JSON.parse(String(raw))
+      let task = response.result.task
+      while (task.status.state === 'TASK_STATE_WORKING' || task.status.state === 'TASK_STATE_SUBMITTED') {
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        task = JSON.parse(
+          String(await port.receive('owner', JSON.stringify({ jsonrpc: '2.0', method: 'GetTask', id: 2, params: { id: task.id } }), '1.0')),
+        ).result
+      }
+      return JSON.stringify(task)
+    }
+    expect(await deliver()).toContain('from Rio')
+    expect(await deliver()).toContain('from Rio')
     expect(transport).toHaveBeenCalledOnce()
     expect(String(transport.mock.calls[0]![1]!.body)).not.toContain('fs_write')
     await ipc.send(input, vi.fn(), new AbortController().signal)
@@ -1062,6 +1075,8 @@ test('runtime sessions API lists, reads, stops and interjects owner messages ove
       role: 'user',
       text: 'owner note',
     })
+    const explicit = await api.sessions.interject(task.name, task.session, 'to owner', 'owner')
+    expect(explicit.to).toBe('owner')
     expect(await api.sessions.read(task.name, task.session)).toContainEqual(injected)
     await expect(api.sessions.read(task.name, 'missing')).rejects.toThrow('NOT_FOUND')
     await expect(api.sessions.interject(task.name, 'missing', 'x')).rejects.toThrow('NOT_FOUND')
@@ -1086,4 +1101,302 @@ test('runtime sessions API lists, reads, stops and interjects owner messages ove
   } finally {
     await server.close()
   }
+})
+
+
+const beingActor = { kind: 'agent' as const, id: 'Rio', name: 'Rio', principalId: 'owner' }
+const peerActor = { kind: 'agent' as const, id: 'peer', name: 'Peer', principalId: 'peer' }
+const ownerActor = { kind: 'human' as const, id: 'owner', name: 'Owner', principalId: 'owner' }
+const a2aMeta = {
+  kind: 'a2a' as const,
+  title: 'Topic',
+  participants: [beingActor, peerActor, ownerActor],
+  members: [
+    { actorId: 'Rio', role: 'participant' as const },
+    { actorId: 'peer', role: 'participant' as const },
+    { actorId: 'owner', role: 'observer' as const },
+  ],
+}
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+async function messagesOf(ipc: ReturnType<typeof client.runtimeClient>, session: string) {
+  return (await ipc.call({ op: 'sessions.read', name: 'Rio', session })) as {
+    role: string
+    text: string
+    to?: string
+  }[]
+}
+async function waitFor(check: () => Promise<boolean> | boolean, ms = 1000) {
+  for (let i = 0; i < ms / 5; i++) {
+    if (await check()) return
+    await wait(5)
+  }
+  throw Error('WAIT_TIMEOUT')
+}
+
+test('owner interjection in an A2A session wakes that Being and records the reply to owner', async () => {
+  const { dir, transport, input } = setup()
+  const seed = client.openLibrary(dir, {}, dir, undefined, undefined, null)
+  seed.open(identity).sessions.ensure('a2a-1', a2aMeta)
+  seed.close()
+  const rt = await client.listenRuntime(dir, {}, transport)
+  const ipc = client.runtimeClient(dir)
+  try {
+    transport.mockResolvedValueOnce(answer('ready'))
+    await ipc.send({ ...input, session: 'desk', id: 'seed' }, vi.fn(), new AbortController().signal)
+    transport.mockResolvedValueOnce(answer('handled'))
+    const msg = await ipc.call({
+      op: 'sessions.interject',
+      name: 'Rio',
+      session: 'a2a-1',
+      text: 'please handle this',
+      to: 'Rio',
+    })
+    expect(msg).toMatchObject({ senderId: 'owner', text: 'please handle this', to: 'Rio' })
+    await waitFor(async () =>
+      (await messagesOf(ipc, 'a2a-1')).some((m) => m.role === 'assistant'),
+    )
+    expect(await messagesOf(ipc, 'a2a-1')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ senderId: 'owner', role: 'user', text: 'please handle this', to: 'Rio' }),
+        expect.objectContaining({ senderId: 'Rio', role: 'assistant', text: 'handled', to: 'owner' }),
+      ]),
+    )
+    expect(String(transport.mock.calls.at(-1)![1]!.body)).toContain('please handle this')
+    const db = new DatabaseSync(join(dir, '.friday', 'being', 'memory.sqlite'))
+    expect(
+      (db.prepare('SELECT COUNT(*) AS n FROM session_messages_v1 WHERE session=? AND pending=1').get('a2a-1') as { n: number }).n,
+    ).toBe(0)
+    db.close()
+    const calls = transport.mock.calls.length
+    const ownerMsg = await ipc.call({
+      op: 'sessions.interject',
+      name: 'Rio',
+      session: 'a2a-1',
+      text: 'just note',
+      to: 'owner',
+    })
+    expect(ownerMsg.to).toBe('owner')
+    await wait(30)
+    expect(transport.mock.calls.length).toBe(calls)
+    await expect(
+      ipc.call({
+        op: 'sessions.interject',
+        name: 'Rio',
+        session: 'a2a-1',
+        text: 'to peer',
+        to: 'peer',
+      }),
+    ).rejects.toThrow('INVALID_TARGET')
+  } finally {
+    await rt.close()
+  }
+})
+
+test('interjections queue while busy and wake each target session after the active turn', async () => {
+  const { dir, transport, input } = setup()
+  const seed = client.openLibrary(dir, {}, dir, undefined, undefined, null)
+  const actor = seed.open(identity)
+  actor.sessions.ensure('a2a-1', a2aMeta)
+  actor.sessions.ensure('a2a-2', { ...a2aMeta, title: 'Second' })
+  seed.close()
+  let release!: (value: Response) => void
+  transport.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve
+      }),
+  )
+  const rt = await client.listenRuntime(dir, {}, transport)
+  const ipc = client.runtimeClient(dir)
+  try {
+    const pendingTurn = ipc.send(
+      { ...input, session: 'desk', id: 'slow' },
+      vi.fn(),
+      new AbortController().signal,
+    )
+    await waitFor(() => transport.mock.calls.length >= 1)
+    await ipc.call({ op: 'sessions.interject', name: 'Rio', session: 'a2a-1', text: 'first', to: 'Rio' })
+    await ipc.call({ op: 'sessions.interject', name: 'Rio', session: 'a2a-1', text: 'second', to: 'Rio' })
+    await ipc.call({ op: 'sessions.interject', name: 'Rio', session: 'a2a-2', text: 'third', to: 'Rio' })
+    await wait(35)
+    transport.mockResolvedValueOnce(answer('handled first')).mockResolvedValueOnce(answer('handled second'))
+    release(answer('slow done'))
+    await pendingTurn
+    await waitFor(async () => {
+      const one = await messagesOf(ipc, 'a2a-1')
+      const two = await messagesOf(ipc, 'a2a-2')
+      return (
+        one.some((m) => m.text === 'handled first') && two.some((m) => m.text === 'handled second')
+      )
+    })
+    expect(await messagesOf(ipc, 'a2a-1')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: 'handled first', to: 'owner' }),
+      ]),
+    )
+    expect(await messagesOf(ipc, 'a2a-2')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: 'handled second', to: 'owner' }),
+      ]),
+    )
+    await wait(30)
+  } finally {
+    await rt.close()
+  }
+})
+
+test('interjections do not wake an observer, a human session, or an unknown identity', async () => {
+  const { dir, transport } = setup()
+  const seed = client.openLibrary(dir, {}, dir, undefined, undefined, null)
+  const actor = seed.open(identity)
+  actor.sessions.ensure('observer', {
+    kind: 'group',
+    title: 'Group',
+    participants: [beingActor, peerActor],
+    members: [
+      { actorId: 'Rio', role: 'observer' },
+      { actorId: 'peer', role: 'participant' },
+    ],
+  })
+  actor.sessions.ensure('no-self', {
+    kind: 'group',
+    title: 'Other',
+    participants: [peerActor],
+    members: [{ actorId: 'peer', role: 'participant' }],
+  })
+  actor.sessions.ensure('human', {
+    kind: 'human',
+    title: 'Owner',
+    participants: [ownerActor, beingActor],
+    members: [
+      { actorId: 'owner', role: 'participant' },
+      { actorId: 'Rio', role: 'participant' },
+    ],
+  })
+  const nova = seed.open({ name: 'Nova', gender: '', persona: '' })
+  nova.sessions.ensure('s', {
+    ...a2aMeta,
+    participants: [
+      { kind: 'agent', id: 'Nova', name: 'Nova', principalId: 'owner' },
+      peerActor,
+      ownerActor,
+    ],
+    members: [
+      { actorId: 'Nova', role: 'participant' },
+      { actorId: 'peer', role: 'participant' },
+      { actorId: 'owner', role: 'observer' },
+    ],
+  })
+  seed.close()
+  const db = new DatabaseSync(join(dir, '.friday', 'being', 'memory.sqlite'))
+  openSessions(db, JSON.stringify(['local', 'self', 'Ghost']), Date.now).ensure('s', {
+    kind: 'a2a',
+    title: 'Ghost topic',
+    participants: [
+      { kind: 'agent', id: 'Ghost', name: 'Ghost', principalId: 'owner' },
+      ownerActor,
+    ],
+    members: [
+      { actorId: 'Ghost', role: 'participant' },
+      { actorId: 'owner', role: 'observer' },
+    ],
+  })
+  db.close()
+  const rt = await client.listenRuntime(dir, {}, transport)
+  const ipc = client.runtimeClient(dir)
+  try {
+    for (const session of ['observer', 'no-self', 'human'])
+      expect(
+        (await ipc.call({
+          op: 'sessions.interject',
+          name: 'Rio',
+          session,
+          text: 'hi',
+          to: 'Rio',
+        })).to,
+      ).toBe('Rio')
+    const ghost = await ipc.call({
+      op: 'sessions.interject',
+      name: 'Ghost',
+      session: 's',
+      text: 'hi',
+      to: 'Ghost',
+    })
+    expect(ghost.text).toBe('hi')
+    const novaMsg = await ipc.call({
+      op: 'sessions.interject',
+      name: 'Nova',
+      session: 's',
+      text: 'wake',
+      to: 'Nova',
+    })
+    expect(novaMsg.text).toBe('wake')
+    await wait(60)
+    expect(transport).not.toHaveBeenCalled()
+  } finally {
+    await rt.close()
+  }
+})
+
+
+test('interjection wakes a Being from its stored identity before any client turn', async () => {
+  const dir = home()
+  const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(answer('woken'))
+  const env = {
+    FRIDAY_BASE_URL: 'https://example.invalid/v1',
+    FRIDAY_MODEL: 'tiny',
+    FRIDAY_API_KEY: 'fixture-key',
+  }
+  const seed = client.openLibrary(dir, env, dir, undefined, undefined, null)
+  seed.open(identity).sessions.ensure('a2a-1', a2aMeta)
+  seed.close()
+  const rt = await client.listenRuntime(dir, env, transport)
+  const ipc = client.runtimeClient(dir)
+  try {
+    await ipc.call({
+      op: 'sessions.interject',
+      name: 'Rio',
+      session: 'a2a-1',
+      text: 'wake up',
+      to: 'Rio',
+    })
+    await waitFor(async () =>
+      (await messagesOf(ipc, 'a2a-1')).some((m) => m.role === 'assistant'),
+    )
+    expect(await messagesOf(ipc, 'a2a-1')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ senderId: 'Rio', role: 'assistant', text: 'woken', to: 'owner' }),
+      ]),
+    )
+    expect(String(transport.mock.calls[0]![1]!.body)).toContain('wake up')
+  } finally {
+    await rt.close()
+  }
+})
+
+
+test('closing clears pending interjection timers and stops the active turn', async () => {
+  const { dir, transport, input } = setup()
+  const seed = client.openLibrary(dir, {}, dir, undefined, undefined, null)
+  seed.open(identity).sessions.ensure('a2a-1', a2aMeta)
+  seed.close()
+  transport.mockImplementationOnce(
+    (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(Error('aborted')))
+      }),
+  )
+  const rt = await client.listenRuntime(dir, {}, transport)
+  const ipc = client.runtimeClient(dir)
+  const pending = ipc.send({ ...input, session: 'desk', id: 'slow' }, vi.fn(), new AbortController().signal)
+  await waitFor(() => transport.mock.calls.length >= 1)
+  await ipc.call({
+    op: 'sessions.interject',
+    name: 'Rio',
+    session: 'a2a-1',
+    text: 'queued',
+    to: 'Rio',
+  })
+  await rt.close()
+  await pending.catch(() => {})
 })

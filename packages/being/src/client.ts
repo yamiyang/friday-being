@@ -1,5 +1,12 @@
 import { openLocalPlans, type PlanProvider } from './plan.js'
-import { modelConfig, type Keychain } from './model.js'
+import {
+  auxiliaryModel,
+  mainModel,
+  modelConfig,
+  validateAuxiliary,
+  type Keychain,
+  type ModelEndpoint,
+} from './model.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, chmodSync, lstatSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -85,6 +92,7 @@ export interface Provider {
   baseURL: string
   apiKey: string
   model: string
+  auxiliary?: ModelEndpoint
   stream?: boolean
   tokenParameter?: 'max_tokens' | 'max_completion_tokens'
   timeoutMs?: number
@@ -113,7 +121,8 @@ export type Reply =
   | { type: 'error'; code: string; text: string; retry?: true }
 
 export function validateProvider(provider: Provider) {
-  openAICompatible(provider)
+  openAICompatible(mainModel(provider))
+  validateAuxiliary(provider.auxiliary, provider)
 }
 export function openLibrary(
   home: string,
@@ -163,6 +172,7 @@ export function openLibrary(
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='beings'").get())
         return {
           list: () => [] as SessionSummary[],
+          get: () => undefined,
           read: (): SessionMessage[] => {
             throw Error('NOT_FOUND')
           },
@@ -283,7 +293,7 @@ function connectBeing(
   const configuration = () => defaults()
   const configured = (): ModelProvider | undefined => {
     const config = configuration()
-    return config && openAICompatible({ ...config, retryRejected: true, allowTextStop: true })
+    return config && openAICompatible({ ...mainModel(config), retryRejected: true, allowTextStop: true })
   }
   const reviewer: ModelProvider = {
     async *generate(input, options) {
@@ -291,9 +301,10 @@ function connectBeing(
       if (!config) {
         yield { type: 'error', code: 'MISSING_PROVIDER', retryable: false }
       } else {
+        const auxiliary = auxiliaryModel(config)
         yield* openAICompatible({
-          ...config,
-          model: env.FRIDAY_BEING_CRITIC_MODEL || config.model,
+          ...auxiliary,
+          model: env.FRIDAY_BEING_CRITIC_MODEL || auxiliary.model,
           allowTextStop: true,
         }).generate(input, options)
       }
@@ -392,16 +403,46 @@ function connectBeing(
       opened = await openSocial({
         ...options,
         guardian: owner,
-        session: (contact, principal, contextId, title) => {
+        accept: (turn) => {
+          const speaker = turn.audience === 'peer' ? turn.contact : undefined
+          const sender = speaker
+            ? { id: speaker.id!, name: speaker.name, kind: speaker.kind }
+            : { id: 'owner', name: 'Owner', kind: 'human' as const }
+          person.sessions.record(turn.session, {
+            senderId: sender.id,
+            senderName: sender.name,
+            senderKind: sender.kind,
+            role: 'user',
+            text: turn.user,
+            to: person.profile().name,
+            parts: turn.parts,
+          })
+        },
+        session: (contact, principal, contextId, title, fallback) => {
           const session = person.sessions.a2a(principal, contextId, contact.access)
-          person.sessions.ensure(
-            session,
-            conversationMeta(person.profile().name, contact.owner ? undefined : contact),
-          )
+          const meta = conversationMeta(person.profile().name, contact.owner ? undefined : contact)
+          person.sessions.ensure(session, { ...meta, title: title ?? fallback })
           if (title) person.sessions.rename(session, title)
           return session
         },
-        title: (session) => person.sessions.get(session)?.title,
+        sent: (contact, contextId, title, text) => {
+          const session = person.sessions.a2a(contact.id, contextId, contact.access)
+          const meta = conversationMeta(person.profile().name, contact)
+          person.sessions.ensure(session, { ...meta, title })
+          person.sessions.rename(session, title)
+          person.sessions.record(session, {
+            senderId: person.profile().name,
+            senderName: person.profile().name,
+            senderKind: 'agent',
+            role: 'assistant',
+            text,
+            to: contact.id,
+          })
+        },
+        title: (session) => {
+          const title = person.sessions.get(session)!.title
+          return title === 'Owner' ? undefined : title
+        },
         tasks: durableTasks(db, space, Date.now),
         now: Date.now,
         respond: (turn, access, signal) =>
@@ -448,6 +489,8 @@ function connectBeing(
     channel: Pick<Social, 'tools' | 'recipient' | 'canSendDirectly'> | undefined = social,
     plugins: readonly ToolProvider[] = [],
     attachments?: readonly ImageAttachment[],
+    recordUser = true,
+    replyTo?: string,
   ): Promise<Reply> {
     const driver = plan?.() ?? configured()
     if (!driver) throw Error('MISSING_PROVIDER')
@@ -456,7 +499,19 @@ function connectBeing(
     own = true
     try {
       return await alone(() =>
-        run(session, user, emit, signal, event, channel, plugins, driver, attachments),
+        run(
+          session,
+          user,
+          emit,
+          signal,
+          event,
+          channel,
+          plugins,
+          driver,
+          attachments,
+          recordUser,
+          replyTo,
+        ),
       )
     } finally {
       own = false
@@ -472,6 +527,8 @@ function connectBeing(
     plugins: readonly ToolProvider[],
     provider: ModelProvider,
     attachments?: readonly ImageAttachment[],
+    recordUser = true,
+    replyTo?: string,
   ): Promise<Reply> {
     const toolProviders = channel ? [channel.tools, ...plugins] : plugins
     const readTools = new Set(
@@ -593,6 +650,8 @@ function connectBeing(
         event,
         audience: 'owner',
         ...(attachments?.length ? { attachments: [...attachments] } : {}),
+        ...(recordUser ? {} : { recordUser: false }),
+        ...(replyTo ? { replyTo } : {}),
       },
       counted,
       signal,

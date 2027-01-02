@@ -194,3 +194,39 @@ test('A2A context mapping keeps sessions per context and access, and closing win
   expect(db.prepare('SELECT COUNT(*) AS n FROM a2a_sessions_v1').get()).toEqual({ n: 0 })
   db.close()
 })
+
+
+test('opens an older message table and adds the addressee column', () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`CREATE TABLE session_messages_v1(
+    space TEXT NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL,
+    sender_id TEXT NOT NULL, sender_name TEXT NOT NULL, sender_kind TEXT NOT NULL,
+    role TEXT NOT NULL, text TEXT NOT NULL, parts TEXT, at INTEGER NOT NULL,
+    pending INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space,session,seq), UNIQUE(space,session,id)
+  ) STRICT;`)
+  const store = openSessions(db, 'space', () => 1)
+  store.ensure('s', {
+    kind: 'human',
+    title: 'Owner',
+    participants: [
+      { kind: 'human', id: 'owner', name: 'Owner', principalId: 'owner' },
+      { kind: 'agent', id: 'Friday', name: 'Friday', principalId: 'owner' },
+    ],
+    members: [
+      { actorId: 'owner', role: 'participant' },
+      { actorId: 'Friday', role: 'participant' },
+    ],
+  })
+  expect(
+    store.record('s', {
+      senderId: 'owner',
+      senderName: 'Owner',
+      senderKind: 'human',
+      role: 'user',
+      text: 'hi',
+      to: 'Friday',
+    }).to,
+  ).toBe('Friday')
+  expect(store.read('s')[0]!.to).toBe('Friday')
+  db.close()
+})

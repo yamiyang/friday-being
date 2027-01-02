@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { expect, test } from 'vitest'
 import { openBeing } from '../../packages/being/src/index.js'
-import { conversationMeta } from '../../packages/being/src/conversations.js'
-import { sessionHistory } from '../../packages/being/src/sessions.js'
+import { conversationMeta, openSessions } from '../../packages/being/src/conversations.js'
+import { currentSessionProvider, sessionHistory } from '../../packages/being/src/sessions.js'
 import { script } from '../script.js'
 
 const scope = { tenant: 'local', owner: 'me', id: 'friday' }
@@ -83,6 +83,7 @@ test('the owner turn can list, inspect and read unified sessions after reopening
           { actorId: 'owner', role: 'observer' },
         ],
         lastMessage: 'hello back',
+        to: 'teammate',
         unread: 2,
         status: 'idle',
         updatedAt: expect.any(Number),
@@ -329,5 +330,96 @@ test('a stale owner turn cannot read from its old view', async () => {
   })
   expect(await person.send(turn, model.provider)).toMatchObject({ status: 'invalidated' })
   model.verify()
+  db.close()
+})
+
+
+test('current session tools stay bound to one session and enforce participant rename', async () => {
+  const db = new DatabaseSync(':memory:')
+  const person = openBeing(db, { scope, now: () => 5, allowance: { interactive: null } })
+  const being = { kind: 'agent' as const, id: 'Friday', name: 'Friday', principalId: 'owner' }
+  const peer = { kind: 'agent' as const, id: 'peer', name: 'Peer', principalId: 'peer' }
+  const owner = { kind: 'human' as const, id: 'owner', name: 'Owner', principalId: 'owner' }
+  person.sessions.ensure('a2a-1', {
+    kind: 'a2a',
+    title: 'Topic',
+    participants: [being, peer, owner],
+    members: [
+      { actorId: 'Friday', role: 'participant' },
+      { actorId: 'peer', role: 'participant' },
+      { actorId: 'owner', role: 'observer' },
+    ],
+  })
+  person.sessions.interject('a2a-1', 'owner note to Rio', 'Friday')
+  person.sessions.interject('a2a-1', 'note to owner', 'owner')
+  person.sessions.record('a2a-1', {
+    senderId: 'peer',
+    senderName: 'Peer',
+    senderKind: 'agent',
+    role: 'user',
+    text: 'hi',
+    to: 'Friday',
+  })
+  const store = openSessions(db, space, () => 5)
+  const provider = currentSessionProvider(store, 'a2a-1', 'Friday', () => {})
+  expect(provider.tools.map((tool) => tool.name)).toEqual(['session.current', 'session.rename'])
+  const [current, rename] = provider.tools
+  const data = JSON.parse(String(await current!.execute({}, context)))
+  expect(data.session).toMatchObject({ id: 'a2a-1', kind: 'a2a', title: 'Topic' })
+  expect(data.self).toMatchObject({ actor: { id: 'Friday' }, role: 'participant' })
+  expect(data.ownerInterjections.map((message: { text: string }) => message.text)).toEqual([
+    'owner note to Rio',
+  ])
+  expect(data.messages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ text: 'hi', to: 'Friday' }),
+      expect.objectContaining({ text: 'note to owner', to: 'owner' }),
+    ]),
+  )
+  expect(JSON.parse(String(await rename!.execute({ title: 'New title' }, context))).title).toBe(
+    'New title',
+  )
+  expect(() => rename!.execute({ title: ' ' }, context)).toThrow('INVALID_INPUT')
+  person.sessions.ensure('group-1', {
+    kind: 'group',
+    title: 'Group',
+    participants: [being, peer],
+    members: [
+      { actorId: 'Friday', role: 'observer' },
+      { actorId: 'peer', role: 'participant' },
+    ],
+  })
+  expect(() =>
+    currentSessionProvider(store, 'group-1', 'Friday', () => {}).tools[1]!.execute(
+      { title: 'x' },
+      context,
+    ),
+  ).toThrow('TOOL_FAILED')
+  person.sessions.ensure('no-self', {
+    kind: 'group',
+    title: 'X',
+    participants: [peer],
+    members: [{ actorId: 'peer', role: 'participant' }],
+  })
+  expect(() =>
+    currentSessionProvider(store, 'no-self', 'Friday', () => {}).tools[0]!.execute({}, context),
+  ).toThrow('NOT_FOUND')
+  person.sessions.ensure('no-role', {
+    kind: 'group',
+    title: 'Y',
+    participants: [being],
+    members: [],
+  })
+  expect(() =>
+    currentSessionProvider(store, 'no-role', 'Friday', () => {}).tools[0]!.execute({}, context),
+  ).toThrow('NOT_FOUND')
+  expect(() =>
+    currentSessionProvider(store, 'missing', 'Friday', () => {}).tools[0]!.execute({}, context),
+  ).toThrow('NOT_FOUND')
+  expect(() =>
+    currentSessionProvider(store, 'a2a-1', 'Friday', () => {
+      throw Error('STALE')
+    }).tools[0]!.execute({}, context),
+  ).toThrow('STALE')
   db.close()
 })

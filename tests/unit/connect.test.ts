@@ -64,6 +64,7 @@ function setup(env: NodeJS.ProcessEnv = {}, defaults = false) {
     library.close()
   })
   let port!: ChannelPort
+  const calls: string[] = []
   const authorize = vi.fn(async (_: string, { challenge }: { challenge: string }) => {
     return 'boss:' + challenge
   })
@@ -76,6 +77,7 @@ function setup(env: NodeJS.ProcessEnv = {}, defaults = false) {
       return stop
     },
     async *call(_, body) {
+      calls.push(body)
       const { id } = JSON.parse(body)
       const task = {
         id: 't',
@@ -107,10 +109,19 @@ function setup(env: NodeJS.ProcessEnv = {}, defaults = false) {
     const { task } = await client.send({
       message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts, ...extra },
     })
-    const [artifact] = task!.artifacts ?? []
-    return { state: task!.status.state, text: artifact && (artifact.parts[0] as any).text }
+    let current = task!
+    const settled = (state: string) =>
+      ['COMPLETED', 'FAILED', 'CANCELED', 'REJECTED', 'INPUT_REQUIRED', 'AUTH_REQUIRED'].includes(
+        state.slice('TASK_STATE_'.length),
+      )
+    while (!settled(current.status.state)) {
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      current = await client.get(current.id)
+    }
+    const [artifact] = current.artifacts ?? []
+    return { state: current.status.state, text: artifact && (artifact.parts[0] as any).text }
   }
-  return { root, library, being, transport, options, authorize, stop, hear, cwd, port: () => port }
+  return { root, library, being, transport, options, authorize, stop, hear, cwd, calls, port: () => port }
 }
 const seen = (transport: ReturnType<typeof setup>['transport'], index: number) =>
   String(transport.mock.calls[index]![1]!.body)
@@ -481,4 +492,26 @@ test('A2A message metadata names the session and survives later messages', async
   })
   expect(being.sessions.list()).toHaveLength(1)
   expect(being.sessions.list()[0]!.title).toBe('Project X')
+})
+
+
+test('A2A messages carry the local session title or fall back to the message topic', async () => {
+  const { being, transport, options, calls } = setup({ FRIDAY_BEING_BODY: 'none' })
+  await being.connect(options)
+  const allow = (event: Event) => {
+    if (event.type === 'approval') being.approve('s', event.id, true)
+  }
+  transport
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hello there' } }))
+    .mockResolvedValueOnce(text('sent'))
+  await being.send('s', 'greet bob', allow, never)
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({
+    sessionTitle: 'hello there',
+  })
+  being.sessions.rename('s', 'Trip')
+  transport
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'again' } }))
+    .mockResolvedValueOnce(text('sent'))
+  await being.send('s', 'again', allow, never)
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Trip' })
 })

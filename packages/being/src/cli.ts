@@ -12,7 +12,7 @@ import {
 } from '@kinyo/harness'
 import type { runtimeClient } from './client.js'
 import { openLocalPlans } from './plan.js'
-import { resolveModel } from './model.js'
+import { auxiliaryModel, mainModel, resolveModel } from './model.js'
 import { openPersonal, personalBodies, workspaceRestrictions } from './personal.js'
 
 interface Host {
@@ -34,11 +34,14 @@ function connect({ home, env, transport, keychain }: Host) {
   const resolved = resolveModel(home, env, keychain ?? null)
   if (!resolved.config) throw Error(resolved.error)
   const config = resolved.config
-  const shared = { ...config, transport, allowTextStop: true }
+  const shared = { ...mainModel(config), transport, allowTextStop: true }
   const upstream = openAICompatible({ ...shared, retryRejected: true })
+  const auxiliary = auxiliaryModel(config)
   const reviewer = openAICompatible({
-    ...shared,
-    model: env.FRIDAY_BEING_CRITIC_MODEL || config.model,
+    ...auxiliary,
+    transport,
+    allowTextStop: true,
+    model: env.FRIDAY_BEING_CRITIC_MODEL || auxiliary.model,
   })
   let failure = ''
   const provider: ModelProvider = {

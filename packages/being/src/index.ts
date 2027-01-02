@@ -36,7 +36,12 @@ import { psychology, selfObservation } from './psyche.js'
 export type { Psyche, Rating, Strategy, Controls } from './psyche.js'
 import { memory, type View } from './memory.js'
 import { transcripts } from './transcript.js'
-import { sessionHistory, sessionTools } from './sessions.js'
+import {
+  currentSessionProvider,
+  currentSessionTools,
+  sessionHistory,
+  sessionTools,
+} from './sessions.js'
 import { openSessions, conversationMeta } from './conversations.js'
 export type {
   Actor,
@@ -94,6 +99,10 @@ export interface Turn extends View {
   attachments?: ImageAttachment[]
   /** Protocol parts from an A2A message, kept for the session transcript. */
   parts?: unknown[]
+  /** Whether the host already recorded the user message in the session index. */
+  recordUser?: boolean
+  /** Explicit addressee for the assistant reply (for owner interjections). */
+  replyTo?: string
 }
 
 export type Outcome =
@@ -288,7 +297,18 @@ export function openBeing(
       })
   }
   async function act(
-    { session, audience, user, event, contact, domain = 'general', attachments, parts }: Turn,
+    {
+      session,
+      audience,
+      user,
+      event,
+      contact,
+      domain = 'general',
+      attachments,
+      parts,
+      recordUser = true,
+      replyTo,
+    }: Turn,
     provider: ModelProvider,
     activity: Activity,
     signal?: AbortSignal,
@@ -321,17 +341,26 @@ export function openBeing(
         (audience === 'owner' && profile.revision !== current.revision)
       )
     }
-    const learn = learnFromOwner === true && audience === 'owner' && activity === 'interactive'
+    const interactive = activity === 'interactive'
+    const ownerTurn = audience === 'owner' && interactive
+    const cognition =
+      interactive && (audience === 'owner' || audience === 'peer') ? mind.psyche(domain) : undefined
+    const learn = learnFromOwner === true && ownerTurn
     const started = now()
-    const internal =
-      audience === 'owner' && activity === 'interactive' ? mind.psyche(domain) : undefined
     // Keep the association graph stable even if another turn finishes dreaming.
     const links = dream.edges()
     const recall = memory(store, teamNotes, () => links)
     const grants = peer ? [] : ['memory.read']
     for (const { tools } of access?.tools ?? []) grants.push(...tools.map((tool) => tool.name))
     if (learn) grants.push('memory.remember')
-    if (internal) grants.push('introspect', ...sessionTools)
+    if (ownerTurn) grants.push('introspect', ...sessionTools)
+    const scoped =
+      interactive && audience === 'peer'
+        ? currentSessionProvider(sessions, session, profile.name, () => {
+            if (stale()) throw Error('STALE_VIEW')
+          })
+        : undefined
+    if (scoped) grants.push(...currentSessionTools)
     let observed = 0
     let visible: ReturnType<typeof graph.directory>
     const plugin: Plugin = {
@@ -348,7 +377,7 @@ export function openBeing(
                   ? [{ id: 'contact', content: JSON.stringify(contact), required: true }]
                   : []
                 if (peer) return speaker
-                visible = recall.directory(view, user, internal?.strategy)
+                visible = recall.directory(view, user, cognition?.strategy)
                 return [
                   ...speaker,
                   { id: 'directory', content: JSON.stringify(visible), required: true },
@@ -359,26 +388,37 @@ export function openBeing(
               name: 'sessions',
               version: '1',
               provide() {
+                const fragments = []
+                if (audience === 'peer')
+                  fragments.push({
+                    id: 'current.session',
+                    content: JSON.stringify({
+                      session,
+                      note: 'You can only inspect or rename this conversation. Only claim a message was sent when a tool result confirms it.',
+                    }),
+                    required: true,
+                  })
                 const pending = sessions.pending(session)
-                if (!pending.length) return []
-                return [
-                  {
+                if (pending.length)
+                  fragments.push({
                     id: 'owner.interjections',
                     content: JSON.stringify(
-                      pending.map(({ senderId, senderName, text, at }) => ({
+                      pending.map(({ senderId, senderName, text, to, at }) => ({
                         senderId,
                         senderName,
                         text,
+                        ...(to ? { to } : {}),
                         at,
                       })),
                     ),
                     required: true,
-                  },
-                ]
+                  })
+                return fragments
               },
             },
           ],
           toolProviders: [
+            ...(scoped ? [scoped] : []),
             {
               name: 'memory',
               version: '2',
@@ -399,7 +439,7 @@ export function openBeing(
                         entries: visible.map(({ ref, label }) => ({ ref, label })),
                         hint: 'Use an entry ref only when relevant. If the list is empty, answer now without recalling a memory.',
                       })
-                    const note = recall.recall(view, user, ref!, internal?.strategy, (revision) => {
+                    const note = recall.recall(view, user, ref!, cognition?.strategy, (revision) => {
                       observed = revision
                     })
                     return JSON.stringify(note)
@@ -436,17 +476,17 @@ export function openBeing(
                     return 'Saved as a private claim.'
                   },
                 },
-                ...(internal
+                ...(ownerTurn
                   ? [
                       selfObservation(() => {
                         if (stale()) throw Error('STALE_VIEW')
-                        return internal
+                        return cognition!
                       }),
                     ]
                   : []),
               ],
             },
-            ...(internal
+            ...(ownerTurn
               ? [
                   history.provider(() => {
                     if (stale()) throw Error('STALE_VIEW')
@@ -462,7 +502,7 @@ export function openBeing(
     const amount = unlimited ? Math.max(1, available ?? total) : total
     const run = createFriday({
       images: pictures,
-      reasoningEffort: internal && (() => internal.reasoningEffort),
+      reasoningEffort: cognition && (() => cognition.reasoningEffort),
       onModelStart() {
         if (stale()) throw Error('STALE_VIEW')
         outstanding = true
@@ -513,6 +553,7 @@ export function openBeing(
       },
       limits: { steps, reserve, tokens: budget, context },
       turnTimeoutMs,
+      budget: { steps, timeMs: turnTimeoutMs, tokens: budget },
     })
     const over = signal ? AbortSignal.any([signal, run.expired]) : run.expired
     const stopped = new Promise<false>((resolve) =>
@@ -520,27 +561,30 @@ export function openBeing(
     )
     if (
       !account.reserve(event, activity, amount, () => {
-        if (internal) {
+        if (cognition) {
           life.contact(event, started)
-          mind.begin(event, domain, internal)
+          mind.begin(event, domain, cognition)
         }
       })
     )
       return { status: 'deferred', reason: 'budget' } as const
-    if (activity === 'interactive') {
+    if (interactive) {
       const speaker = !contact || audience === 'owner' ? undefined : contact
       sessions.ensure(session, conversationMeta(profile.name, speaker))
-      const sender = speaker
-        ? { id: speaker.id ?? speaker.name, name: speaker.name, kind: speaker.kind }
-        : { id: 'owner', name: 'Owner', kind: 'human' as const }
-      sessions.record(session, {
-        senderId: sender.id,
-        senderName: sender.name,
-        senderKind: sender.kind,
-        role: 'user',
-        text: user,
-        ...(parts ? { parts } : {}),
-      })
+      if (recordUser) {
+        const sender = speaker
+          ? { id: speaker.id ?? speaker.name, name: speaker.name, kind: speaker.kind }
+          : { id: 'owner', name: 'Owner', kind: 'human' as const }
+        sessions.record(session, {
+          senderId: sender.id,
+          senderName: sender.name,
+          senderKind: sender.kind,
+          role: 'user',
+          text: user,
+          to: profile.name,
+          ...(parts ? { parts } : {}),
+        })
+      }
       sessions.setStatus(session, 'running')
       tracked = true
     }
@@ -578,11 +622,11 @@ export function openBeing(
       if (outstanding) {
         sessions.setStatus(session, 'stopped')
         settled = true
-        if (internal) mind.finish(event, 'interrupted', observed, finished)
+        if (cognition) mind.finish(event, 'interrupted', observed, finished)
         return { status: 'unsettled', event } as const
       }
       account.settle(event, usage, () => {
-        if (internal)
+        if (cognition)
           mind.finish(
             event,
             !outdated && state.status === 'completed' ? 'delivered' : 'stopped',
@@ -590,25 +634,23 @@ export function openBeing(
             finished,
           )
       })
-      if (internal && internal.fatigue + 0.09 >= 0.6) requestDream()
+      if (cognition && cognition.fatigue + 0.09 >= 0.6) requestDream()
       if (outdated) {
         sessions.setStatus(session, 'stopped')
         settled = true
         return { status: 'invalidated', usage } as const
       }
       if (window && historyUsage) schedulePreparation(window, session, provider, historyUsage)
-      if (activity === 'interactive' && state.status === 'completed') {
-        candidate = internal
-          ? {
-              event,
-              domain,
-              request: user,
-              answer: state.output,
-              strategy: internal.strategy,
-              window,
-            }
-          : undefined
-        if (candidate) evaluator.consider(candidate, prior, provider, () => !stale())
+      if (ownerTurn && state.status === 'completed') {
+        candidate = {
+          event,
+          domain,
+          request: user,
+          answer: state.output,
+          strategy: cognition!.strategy,
+          window,
+        }
+        evaluator.consider(candidate, prior, provider, () => !stale())
       }
       if (tracked && state.status === 'completed')
         sessions.record(session, {
@@ -617,6 +659,7 @@ export function openBeing(
           senderKind: 'agent',
           role: 'assistant',
           text: state.output,
+          to: replyTo ?? (audience === 'peer' && contact ? (contact.id ?? contact.name) : 'owner'),
         })
       sessions.setStatus(session, state.status === 'completed' ? 'idle' : 'stopped')
       settled = tracked

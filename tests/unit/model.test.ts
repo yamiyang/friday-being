@@ -13,9 +13,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
+  auxiliaryModel,
   clearModelProfile,
   defaultKeychain,
   fromKeychain,
+  mainModel,
   modelConfig,
   readModelProfile,
   resolveModel,
@@ -338,4 +340,44 @@ test('an unreadable profile or config file is refused without a partial read', (
   chmodSync(config, 0o000)
   expect(resolveModel(dir, { FRIDAY_API_KEY: apiKey }, null)).toEqual({ error: 'CONFIG' })
   chmodSync(config, 0o600)
+})
+
+
+test('auxiliary model falls back to the main endpoint and can override endpoint and key', () => {
+  const dir = home()
+  const saved = saveModelProfile(dir, { baseURL, model, apiKey, auxiliary: { model: 'aux' } })
+  expect(saved.auxiliary).toEqual({ baseURL, model: 'aux', apiKey })
+  expect(readModelProfile(dir)).toEqual(saved)
+  expect(mainModel(saved)).toEqual({ baseURL, model, apiKey })
+  expect(auxiliaryModel(saved)).toEqual({ baseURL, model: 'aux', apiKey })
+  const custom = saveModelProfile(dir, {
+    baseURL,
+    model,
+    apiKey,
+    auxiliary: { baseURL: 'https://aux.invalid/v1', model: 'aux2', apiKey: 'aux-key' },
+  })
+  expect(auxiliaryModel(custom)).toEqual({
+    baseURL: 'https://aux.invalid/v1',
+    model: 'aux2',
+    apiKey: 'aux-key',
+  })
+  expect('auxiliary' in mainModel(custom)).toBe(false)
+  const fallback = saveModelProfile(dir, { baseURL, model, apiKey })
+  expect(auxiliaryModel(fallback)).toEqual({ baseURL, model, apiKey })
+})
+
+test.each([
+  { baseURL, model, apiKey, auxiliary: null },
+  { baseURL, model, apiKey, auxiliary: [] },
+  { baseURL, model, apiKey, auxiliary: { model: '' } },
+  { baseURL, model, apiKey, auxiliary: { model: 7 } },
+  { baseURL, model, apiKey, auxiliary: { baseURL: '', model: 'aux' } },
+  { baseURL, model, apiKey, auxiliary: { baseURL: 7, model: 'aux' } },
+  { baseURL, model, apiKey, auxiliary: { model: 'aux', apiKey: 7 } },
+  { baseURL, model, apiKey, auxiliary: { model: 'aux', apiKey: 'bad key' } },
+  { baseURL, model, apiKey, auxiliary: { baseURL: 'http://remote.invalid/v1', model: 'aux' } },
+  { baseURL: undefined, model, apiKey },
+])('rejects an invalid auxiliary profile %#', (value) => {
+  const dir = home()
+  expect(() => saveModelProfile(dir, value)).toThrow('INVALID_MODEL')
 })

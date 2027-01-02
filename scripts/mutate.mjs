@@ -10,8 +10,8 @@ const faults = [
   ['hosted', 'const count = 24', 'const count = 6'],
   [
     'index',
-    "if (internal) grants.push('introspect', ...sessionTools)",
-    'if (internal) grants.push(...sessionTools)',
+    "if (ownerTurn) grants.push('introspect', ...sessionTools)",
+    'if (ownerTurn) grants.push(...sessionTools)',
   ],
   ['psyche', "return 'low'", "return 'medium'"],
   ['memory', "if (strategy === 'verify')", 'if (true)'],
@@ -62,7 +62,7 @@ const faults = [
   ['social', "contact.owner ? 'owner' : 'peer'", "'owner'"],
   ['social', 'contact.owner ? [tools] : []', '[tools]'],
   ['social', '<= peerTurnsPerDay', '<= Infinity'],
-  ['social', 'await until(before, stop)', ''],
+  ['social', 'if (!known(principal))', 'if (false)'],
   ['social', 'if (loan) tasks.touch(principal, task.id)', ''],
   ['social', 'detached: true', 'detached: undefined'],
   ['social', '(await options.verify?.(guardian, challenge, signature)) === true', 'true'],
@@ -81,7 +81,7 @@ const faults = [
   ['client', 'Date.now, { verify })', 'Date.now)'],
   ['client', '(await options.verify?.(signer!, challenge, signature)) === true', 'true'],
   ['social', "contact.access === 'chat' ? undefined", 'false ? undefined'],
-  ['social', "restricted = contact.access === 'delegate'", 'restricted = false'],
+  ['social', "restricted: contact.access === 'delegate'", 'restricted: false'],
   ['client', 'bodyOwners?.[name] ?? owner', 'owner'],
   ['online', 'if (!restoring) saved.invalidate', 'if (false) saved.invalidate'],
   ['client', 'guardian: owner', 'guardian: undefined'],
@@ -101,9 +101,10 @@ try {
   symlinkSync(resolve('node_modules'), resolve(cwd, 'node_modules'), 'dir')
   // Always validate the whole baseline. A single failing assertion kills a mutant.
   // Fall back to the full suite before declaring any survivor.
+  let last = ''
   function run(file) {
     const focus = { index: 'agent', dream: 'background', client: 'connect', online: 'runtime' }
-    const tests = file ? ['tests/unit/' + (focus[file] ?? file) + '.test.ts'] : []
+    const tests = file ? ['tests/unit/' + (focus[file] ?? file) + '.test.ts'] : ['tests/unit']
     if (file === 'social') tests.push('tests/unit/connect.test.ts')
     const result = spawnSync(
       resolve('node_modules/.bin/vitest'),
@@ -111,17 +112,18 @@ try {
       {
         cwd,
         encoding: 'utf8',
-        timeout: 60000,
+        timeout: 180000,
         env: { PATH: process.env.PATH, HOME: resolve(cwd), NO_COLOR: '1' },
       },
     )
     if (result.status === 0) return true
     const log = result.stdout + result.stderr
+    last = log
     assert.equal(result.status, 1, log)
     assert.match(log, /Tests\s+\d+ failed/, log)
     return false
   }
-  assert(run(), 'Baseline failed')
+  assert(run(), 'Baseline failed\n' + last)
   for (const [file, from, to] of faults) {
     const path = resolve(cwd, 'packages/being/src', file + '.ts')
     const source = readFileSync(path, 'utf8')

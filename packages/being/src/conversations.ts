@@ -30,6 +30,8 @@ export interface SessionSummary {
   participants: Actor[]
   members: SessionMember[]
   lastMessage: string
+  /** Who the last message is addressed to, when known. */
+  to?: string
   unread: number
   status: SessionStatus
   updatedAt: number
@@ -46,6 +48,8 @@ export interface SessionMessage {
   role: 'user' | 'assistant' | 'tool'
   text: string
   parts?: unknown[]
+  /** Addressed actor id or 'owner'. */
+  to?: string
   at: number
 }
 export interface SessionInit {
@@ -65,6 +69,7 @@ export interface RecordInput {
   role: SessionMessage['role']
   text: string
   parts?: unknown[]
+  to?: string
   pending?: true
 }
 export interface ContactLike {
@@ -84,7 +89,7 @@ CREATE TABLE IF NOT EXISTS sessions_v1(
 CREATE TABLE IF NOT EXISTS session_messages_v1(
  space TEXT NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL,
  sender_id TEXT NOT NULL, sender_name TEXT NOT NULL, sender_kind TEXT NOT NULL, role TEXT NOT NULL,
- text TEXT NOT NULL, parts TEXT, at INTEGER NOT NULL, pending INTEGER NOT NULL DEFAULT 0,
+ text TEXT NOT NULL, parts TEXT, to_actor TEXT, at INTEGER NOT NULL, pending INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(space,session,seq), UNIQUE(space,session,id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS a2a_sessions_v1(
@@ -133,6 +138,7 @@ function toMessage(row: Record<string, unknown>): SessionMessage {
     role: row.role as SessionMessage['role'],
     text: String(row.text),
     ...(row.parts === null ? {} : { parts: JSON.parse(String(row.parts)) as unknown[] }),
+    ...(row.to_actor === null || row.to_actor === undefined ? {} : { to: String(row.to_actor) }),
     at: Number(row.at),
   }
 }
@@ -155,6 +161,7 @@ function toSummary(row: Record<string, unknown>): SessionSummary {
     participants: JSON.parse(String(row.participants)) as Actor[],
     members: JSON.parse(String(row.members)) as SessionMember[],
     lastMessage: String(row.last_message),
+    ...(row.last_to === null || row.last_to === undefined ? {} : { to: String(row.last_to) }),
     unread: Number(row.unread),
     status: row.status as SessionStatus,
     updatedAt: Number(row.updated_at),
@@ -167,6 +174,9 @@ function toSummary(row: Record<string, unknown>): SessionSummary {
 
 export function openSessions(db: DatabaseSync, space: string, now: () => number) {
   db.exec(schema)
+  const info = db.prepare('PRAGMA table_info(session_messages_v1)').all() as { name: string }[]
+  if (!info.some((column) => column.name === 'to_actor'))
+    db.exec('ALTER TABLE session_messages_v1 ADD COLUMN to_actor TEXT')
   function ensure(session: string, init: SessionInit) {
     const id = text(session)
     const title = text(init.title)
@@ -175,8 +185,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
          next_check_at,interest,relevance,updated_at)
        VALUES(?,?,?,?,?,?,?,'',0,'idle',?,?,?,?)
        ON CONFLICT(space,id) DO UPDATE SET
-         kind=excluded.kind, participants=excluded.participants,
-         members=excluded.members, goal=COALESCE(excluded.goal,sessions_v1.goal),
+         goal=COALESCE(excluded.goal,sessions_v1.goal),
          next_check_at=COALESCE(excluded.next_check_at,sessions_v1.next_check_at),
          interest=COALESCE(excluded.interest,sessions_v1.interest),
          relevance=COALESCE(excluded.relevance,sessions_v1.relevance),
@@ -217,7 +226,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
       )
       db.prepare(
         `INSERT INTO session_messages_v1(space,session,seq,id,sender_id,sender_name,sender_kind,
-           role,text,parts,at,pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+           role,text,parts,to_actor,at,pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ).run(
         space,
         id,
@@ -229,6 +238,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
         input.role,
         input.text,
         parts,
+        input.to ?? null,
         at,
         input.pending ? 1 : 0,
       )
@@ -241,10 +251,11 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
       role: input.role,
       text: input.text,
       ...(input.parts === undefined ? {} : { parts: input.parts }),
+      ...(input.to === undefined ? {} : { to: input.to }),
       at,
     }
   }
-  function interject(session: string, value: string) {
+  function interject(session: string, value: string, to?: string) {
     text(value, 4096)
     return record(session, {
       senderId: 'owner',
@@ -252,6 +263,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
       senderKind: 'human',
       role: 'user',
       text: value,
+      ...(to === undefined ? {} : { to: text(to) }),
       pending: true,
     })
   }
@@ -259,7 +271,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     text(session)
     const rows = db
       .prepare(
-        `SELECT id,sender_id,sender_name,sender_kind,role,text,parts,at FROM session_messages_v1
+        `SELECT id,sender_id,sender_name,sender_kind,role,text,parts,to_actor,at FROM session_messages_v1
          WHERE space=? AND session=? AND pending=1 ORDER BY seq`,
       )
       .all(space, session)
@@ -270,7 +282,9 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     return rows.map(toMessage)
   }
   const columns = `id,kind,title,goal,participants,members,last_message,unread,status,
-    updated_at,next_check_at,interest,relevance`
+    updated_at,next_check_at,interest,relevance,
+    (SELECT to_actor FROM session_messages_v1 m WHERE m.space=sessions_v1.space AND m.session=sessions_v1.id
+      ORDER BY m.seq DESC LIMIT 1) AS last_to`
   function list(): SessionSummary[] {
     return (
       db
@@ -299,7 +313,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     const rows = db
       .prepare(
         `SELECT seq,id,sender_id,sender_name,sender_kind,role,substr(text,1,?) AS text,
-           length(text)>? AS truncated,parts,at FROM session_messages_v1
+           length(text)>? AS truncated,parts,to_actor,at FROM session_messages_v1
          WHERE space=? AND session=? AND seq<? ORDER BY seq DESC LIMIT ?`,
       )
       .all(excerpt, excerpt, space, text(session), before ?? Number.MAX_SAFE_INTEGER, limit + 1)
@@ -319,7 +333,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     db.prepare('UPDATE sessions_v1 SET unread=0 WHERE space=? AND id=?').run(space, id)
     return db
       .prepare(
-        `SELECT id,sender_id,sender_name,sender_kind,role,text,parts,at FROM session_messages_v1
+        `SELECT id,sender_id,sender_name,sender_kind,role,text,parts,to_actor,at FROM session_messages_v1
          WHERE space=? AND session=? ORDER BY seq`,
       )
       .all(space, id)
