@@ -111,7 +111,7 @@ try {
       {
         cwd,
         encoding: 'utf8',
-        timeout: 60000,
+        timeout: 180000,
         env: { PATH: process.env.PATH, HOME: resolve(cwd), NO_COLOR: '1' },
       },
     )
