@@ -1400,3 +1400,19 @@ test('closing clears pending interjection timers and stops the active turn', asy
   await rt.close()
   await pending.catch(() => {})
 })
+
+
+test('lifecycle status and focus are queryable through runtime IPC', async () => {
+  const { dir, transport } = setup()
+  const server = await client.listenRuntime(dir, {}, transport)
+  const a = client.runtimeClient(dir)
+  try {
+    const status = await a.lifecycle.status()
+    expect(status).toMatchObject({ now: expect.any(Number), focus: [], events: [] })
+    expect(await a.lifecycle.focus('Rio')).toBeNull()
+    const named = await a.lifecycle.status('Rio')
+    expect(named).toMatchObject({ focus: [], events: [] })
+  } finally {
+    await server.close()
+  }
+})

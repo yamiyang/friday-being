@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { openSessions } from '../../packages/being/src/conversations.js'
 import {
   InMemoryGroupBridge,
+  groupBeings,
   groupPlugin,
   groupToolsFromEnv,
   httpGroupBridge,
@@ -220,4 +221,70 @@ test('groupToolsFromEnv requires url, token, transport and optional being scope'
     sessions,
   )!
   expect(tools.tools.map((entry) => entry.name)).toContain('group.read')
+  expect(
+    groupToolsFromEnv({ FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x', FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't' }, being, transport, sessions),
+  ).toBeDefined()
+  expect(
+    groupToolsFromEnv(
+      { FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x', FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't', FRIDAY_BEING_GROUP_BRIDGE_BEINGS: '*' },
+      being,
+      transport,
+      sessions,
+    ),
+  ).toBeDefined()
+  expect(
+    groupToolsFromEnv(
+      { FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x', FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't', FRIDAY_BEING_GROUP_BRIDGE_BEINGS: 'Other' },
+      being,
+      transport,
+      sessions,
+    ),
+  ).toBeUndefined()
+  expect(
+    groupToolsFromEnv(
+      { FRIDAY_BEING_GROUP_BRIDGE_URL: 'http://x', FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 't', FRIDAY_BEING_GROUP_BRIDGE_BEINGS: 'Other,Friday' },
+      being,
+      transport,
+      sessions,
+    ),
+  ).toBeDefined()
+})
+
+test('groupBeings resolves * and comma lists', () => {
+  const identities = [{ name: 'Friday' }, { name: 'Nova' }]
+  expect(groupBeings({}, identities)).toEqual(identities)
+  expect(groupBeings({ FRIDAY_BEING_GROUP_BRIDGE_BEINGS: '  ' }, identities)).toEqual(identities)
+  expect(groupBeings({ FRIDAY_BEING_GROUP_BRIDGE_BEINGS: '*' }, identities)).toEqual(identities)
+  expect(groupBeings({ FRIDAY_BEING_GROUP_BRIDGE_BEINGS: 'Friday, Nova' }, identities)).toEqual(identities)
+  expect(groupBeings({ FRIDAY_BEING_GROUP_BRIDGE_BEINGS: 'Friday' }, identities)).toEqual([{ name: 'Friday' }])
+  expect(groupBeings({ FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Nova' }, identities)).toEqual([{ name: 'Nova' }])
+})
+
+test('httpGroupBridge sends the Being header when configured', async () => {
+  const calls: RequestInit[] = []
+  const bridge = httpGroupBridge({
+    baseURL: 'http://x',
+    token: 'secret',
+    being: 'Friday',
+    transport: async (_url, init) => {
+      calls.push(init)
+      return { ok: true, json: async () => [] }
+    },
+  })
+  await bridge.pending()
+  expect(calls[0]!.headers).toMatchObject({ 'X-Friday-Being': 'Friday' })
+})
+
+
+test('group tools accept group:<id> as well as the bare group id', async () => {
+  const { sessions, bridge, plugin } = open()
+  const created = JSON.parse(await tool(plugin, 'group.create')({ title: 'Prefixed', members: 'bob' }))
+  const prefixed = 'group:' + created.id
+  expect(JSON.parse(await tool(plugin, 'group.members')({ group: prefixed })).id).toBe(created.id)
+  expect(JSON.parse(await tool(plugin, 'group.add')({ group: prefixed, member: 'carol' })).members.map((m: { id: string }) => m.id)).toContain('carol')
+  bridge.receive(created.id, { senderId: 'bob', text: 'hello' })
+  const page = JSON.parse(await tool(plugin, 'group.read')({ group: prefixed, before: '' }))
+  expect(page.messages[0].text).toBe('hello')
+  expect(JSON.parse(await tool(plugin, 'group.send')({ group: prefixed, text: 'reply' })).group).toBe(created.id)
+  expect(sessions.get('group:' + created.id)!.title).toBe('Prefixed')
 })

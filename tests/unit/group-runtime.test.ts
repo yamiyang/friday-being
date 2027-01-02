@@ -2,7 +2,9 @@ import { expect, test, vi, onTestFinished } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import * as client from '../../packages/being/src/client.js'
+import { openBeing } from '../../packages/being/src/index.js'
 import { InMemoryGroupBridge } from '../../packages/being/src/group.js'
 
 const identity = { name: 'Rio', gender: '', persona: 'reader' }
@@ -29,15 +31,36 @@ function tool(name: string, args: object) {
     usage: { completion_tokens: 3, prompt_tokens: 4 },
   })
 }
-function setup(options: { role?: 'participant' | 'observer'; env?: Record<string, string | undefined>; manualClose?: boolean } = {}) {
+function focusReply(
+  sessions: object[],
+  globalNotes: string[] = ['global note'],
+  defer: string[] = [],
+) {
+  return answer(JSON.stringify({ globalNotes, defer, sessions }))
+}
+function slice(session: string, summary: string, extra: object = {}) {
+  return { session, priority: 1, summary, suggestion: 'reply', memories: [], ...extra }
+}
+
+function setup(options: {
+  role?: 'participant' | 'observer'
+  env?: Record<string, string | undefined>
+  manualClose?: boolean
+  pendingFailures?: number
+  readFailures?: number
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'group-rt-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const bridge = new InMemoryGroupBridge({ id: 'Rio', name: 'Rio' }, { now: () => 100, role: options.role })
   const group = bridge.create('Team', ['bob', 'owner'])
-  const models: Response[] = []
+  const models: (Response | Promise<Response>)[] = []
+  const requests: string[] = []
+  let pendingFailures = options.pendingFailures ?? 0
+  let readFailures = options.readFailures ?? 0
   const transport = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const textUrl = String(url)
     if (!textUrl.startsWith(base)) {
+      if (init?.body) requests.push(String(init.body))
       const next = models.shift()
       if (!next) throw Error('UNEXPECTED_MODEL ' + textUrl)
       return next
@@ -47,7 +70,13 @@ function setup(options: { role?: 'participant' | 'observer'; env?: Record<string
     const path = parsed.pathname.slice(new URL(base).pathname.length)
     const method = init?.method ?? 'GET'
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
-    if (path === '/pending' && method === 'GET') return Response.json(bridge.pending())
+    if (path === '/pending' && method === 'GET') {
+      if (pendingFailures > 0) {
+        pendingFailures--
+        return new Response('busy', { status: 500 })
+      }
+      return Response.json(bridge.pending())
+    }
     if (path === '/groups' && method === 'POST')
       return Response.json(bridge.create(String(body.title), body.members as string[]))
     const match = /^\/groups\/([^/]+)\/(members|messages)$/u.exec(path)
@@ -58,8 +87,13 @@ function setup(options: { role?: 'participant' | 'observer'; env?: Record<string
         return Response.json(bridge.add(id, String(body.member)))
       if (match[2] === 'messages' && method === 'POST')
         return Response.json(bridge.send(id, String(body.text)))
-      if (match[2] === 'messages' && method === 'GET')
+      if (match[2] === 'messages' && method === 'GET') {
+        if (readFailures > 0) {
+          readFailures--
+          return new Response('busy', { status: 500 })
+        }
         return Response.json(bridge.read(id, parsed.searchParams.get('before') ?? undefined))
+      }
     }
     throw Error('UNKNOWN_GROUP_ROUTE ' + method + ' ' + path)
   })
@@ -68,164 +102,796 @@ function setup(options: { role?: 'participant' | 'observer'; env?: Record<string
     FRIDAY_BEING_GROUP_BRIDGE_URL: base,
     FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 'secret',
     FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Rio',
+    FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '60000',
     FRIDAY_BEING_GROUP_POLL_MS: '60000',
     ...options.env,
   }
-  const rt = client.openRuntime(dir, env, transport as unknown as typeof fetch)
+  let now = 1_000_000
+  const rt = client.openRuntime(
+    dir,
+    env,
+    transport as unknown as typeof fetch,
+    undefined,
+    undefined,
+    { now: () => now },
+  )
   if (!options.manualClose) onTestFinished(() => rt.close())
   async function seed() {
     models.push(answer('seed'))
     await rt.submit({ name: 'Rio', session: 'desk', id: 'seed', identity, model, cwd: dir, message: 'hello' })
   }
-  return { dir, bridge, group, models, transport, rt, seed }
+  return {
+    dir,
+    env,
+    bridge,
+    group,
+    models,
+    requests,
+    transport,
+    rt,
+    seed,
+    advance: (ms: number) => {
+      now += ms
+    },
+  }
 }
-async function waitApproval(rt: ReturnType<typeof setup>['rt'], session: string) {
-  const row = await vi.waitFor(() => {
-    const found = rt.recent('Rio').find((entry) => entry.session === session)
-    expect(found).toBeDefined()
-    return found!
+async function groupRows(rt: ReturnType<typeof setup>['rt'], session: string, count = 1) {
+  return vi.waitFor(() => {
+    const rows = rt.recent('Rio').filter((entry) => entry.session === session)
+    expect(rows.length).toBe(count)
+    return rows
   })
-  const key = { name: 'Rio', session, id: String(row.id) }
-  await vi.waitFor(() => {
-    expect(rt.read(key, 0)?.events.some((event) => event.type === 'approval')).toBe(true)
-  })
-  return key
+}
+function replyDone(rt: ReturnType<typeof setup>['rt'], session: string, id: string) {
+  return rt.read({ name: 'Rio', session, id }, 0)?.reply
 }
 
-test('Chat group message wakes Being, replies through group.send and does not repeat', async () => {
-  const { bridge, group, models, rt, seed } = setup()
+test('poll discovers without waking; subconscious schedules nextCheckAt; due turn broadcasts with group:<id> tools', async () => {
+  const { dir, bridge, group, models, requests, rt, seed, advance } = setup()
   await seed()
-  bridge.receive(group.id, { senderId: 'bob', senderName: 'Bob', senderKind: 'human', text: '大家好' })
-  models.push(
-    tool('group_read', { group: group.id, before: '' }),
-    tool('group_send', { group: group.id, text: 'Hello everyone' }),
-    answer('replied'),
-  )
-  await rt.groupPoll()
+  const memoryDb = new DatabaseSync(join(dir, '.friday', 'being', 'memory.sqlite'))
+  try {
+    const person = openBeing(memoryDb, {
+      scope: { tenant: 'local', owner: 'self', id: 'Rio' },
+      identity,
+      now: () => 1,
+    })
+    person.record({
+      id: 'note',
+      event: 'note',
+      source: 'note',
+      label: 'group-topic',
+      detail: 'remember the group',
+      expected: 0,
+      status: 'claim',
+    })
+  } finally {
+    memoryDb.close()
+  }
   const session = 'group:' + group.id
-  await vi.waitFor(() => {
-    const row = rt.recent('Rio').find((entry) => entry.session === session)
-    expect(row).toBeDefined()
-    expect(rt.read({ name: 'Rio', session, id: String(row!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'replied' })
+  bridge.receive(group.id, { senderId: 'bob', senderName: 'Bob', senderKind: 'human', text: '大家好' })
+  const pollRequests = requests.length
+  await rt.groupPoll()
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  expect(requests.length).toBe(pollRequests)
+  models.push(
+    focusReply([slice(session, 'focus summary', { pollAfterMs: 30000 })], ['global note']),
+  )
+  await rt.lifecycleTick()
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  expect(requests.some((body) => body.includes('subconscious focus pass'))).toBe(true)
+  expect(requests.some((body) => body.includes('group-topic'))).toBe(true)
+  const focus = rt.lifecycleFocus('Rio')!
+  expect(focus).toMatchObject({
+    version: 1,
+    revision: 1,
+    updatedAt: 1_000_000,
+    expiresAt: 1_300_000,
+    globalNotes: ['global note'],
+    defer: [],
   })
-  expect(bridge.read(group.id, '').messages).toEqual(
+  expect(focus.fingerprint).toEqual(expect.any(String))
+  expect(focus.sessions[0]).toMatchObject({
+    session,
+    summary: 'focus summary',
+    pollAfterMs: 30000,
+    nextCheckAt: 1_030_000,
+    scores: { interest: 0.5, saturation: 0.1, relevance: 0.5 },
+  })
+  const scheduled = rt.lifecycleStatus('Rio')
+  expect(scheduled.now).toBe(1_000_000)
+  expect(scheduled.focus.map((entry) => entry.being)).toEqual(['Rio'])
+  expect(scheduled.focus[0]!.focus).toMatchObject({ revision: 1 })
+  const scheduledTypes = scheduled.events.map((event) => event.type)
+  expect(scheduledTypes).toEqual(
+    expect.arrayContaining([
+      'subconscious.start',
+      'subconscious.end',
+      'focus.save',
+      'session.score',
+      'session.nextCheckAt',
+      'wake.' + 'skip',
+    ]),
+  )
+  expect(scheduled.events.find((event) => event.type === 'subconscious.end')?.data).toMatchObject({ source: 'model', sessions: 1 })
+  expect(scheduled.events.find((event) => event.type === 'wake.' + 'skip')?.data).toMatchObject({ reason: 'nextCheckAt', nextCheckAt: 1_030_000 })
+  expect(scheduled.events.every((event) => event.being === 'Rio' && typeof event.at === 'number')).toBe(true)
+  const focusCalls = requests.length
+  await rt.lifecycleTick()
+  expect(requests.length).toBe(focusCalls)
+  advance(29999)
+  await rt.lifecycleTick()
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  expect(requests.length).toBe(focusCalls)
+  advance(1)
+  models.push(
+    tool('group_read', { group: 'group:' + group.id, before: '' }),
+    tool('group_send', { group: 'group:' + group.id, text: 'Hello everyone' }),
+    answer('plain assistant text'),
+  )
+  await rt.lifecycleTick()
+  const rows = await groupRows(rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'plain assistant text',
+    }),
+  )
+  const messages = bridge.read(group.id, '').messages
+  expect(messages).toEqual(
     expect.arrayContaining([expect.objectContaining({ senderId: 'Rio', text: 'Hello everyone' })]),
   )
-  const before = rt.recent('Rio').length
-  await rt.groupPoll()
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(rt.recent('Rio').length).toBe(before)
+  expect(messages.some((message) => message.text === 'plain assistant text')).toBe(false)
+  expect(requests.some((body) => body.includes('group id = ' + group.id))).toBe(true)
+  expect(requests.some((body) => body.includes('global note'))).toBe(true)
+  const doneStatus = rt.lifecycleStatus()
+  const doneTypes = doneStatus.events.map((event) => event.type)
+  expect(doneTypes).toEqual(
+    expect.arrayContaining([
+      'wake.enqueue',
+      'turn.start',
+      'turn.end',
+      'group.read',
+      'group.send',
+      'markRead',
+    ]),
+  )
+  expect(doneStatus.events.find((event) => event.type === 'markRead')?.data).toMatchObject({ result: 'ok' })
+  expect(doneStatus.events.find((event) => event.type === 'group.send')?.data).toMatchObject({ text: 'Hello everyone' })
+  expect(doneStatus.events.find((event) => event.type === 'turn.start')?.turn).toEqual(expect.any(String))
   const summary = rt.sessions.list('Rio').find((entry) => entry.id === session)!
   expect(summary).toMatchObject({ kind: 'group', title: 'Team' })
   expect(summary.participants.map((actor) => actor.id)).toEqual(['Rio', 'bob'])
   expect(summary.members).toEqual(expect.arrayContaining([{ actorId: 'owner', role: 'observer' }]))
-  expect(rt.sessions.read('Rio', session).map((message) => message.text)).toEqual(
-    expect.arrayContaining(['大家好', 'Hello everyone']),
-  )
-})
-
-test('@Being group mention preempts queued normal groups and is delivered once', async () => {
-  const { bridge, group, models, rt, seed } = setup()
-  await seed()
-  const other = bridge.create('Other', ['bob'])
-  const third = bridge.create('Third', ['bob'])
-  const session = 'group:' + group.id
-  bridge.receive(group.id, { senderId: 'bob', text: 'normal message' })
-  models.push(tool('group_create', { title: 'Held', members: 'bob' }), answer('first done'))
-  await rt.groupPoll()
-  const key = await waitApproval(rt, session)
-  bridge.receive(group.id, { senderId: 'bob', text: 'later normal' })
-  bridge.receive(other.id, { senderId: 'bob', text: '@Rio urgent', mentions: ['Rio'] })
-  bridge.receive(third.id, { senderId: 'bob', text: 'third normal' })
-  models.push(answer('urgent handled'), answer('normal handled'), answer('third handled'))
-  await rt.groupPoll()
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  expect(rt.approve(key, rt.read(key, 0)!.events.find((event) => event.type === 'approval')!.id, true)).toBe(true)
-  await vi.waitFor(() => expect(rt.read(key, 0)?.reply).toMatchObject({ type: 'done' }))
-  await vi.waitFor(() => {
-    const rows = rt.recent('Rio')
-    const otherRow = rows.find((entry) => entry.session === 'group:' + other.id)
-    expect(otherRow).toBeDefined()
-    expect(rt.read({ name: 'Rio', session: 'group:' + other.id, id: String(otherRow!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'urgent handled' })
-    const later = rows.find((entry) => entry.session === session && entry.id !== key.id)
-    expect(later).toBeDefined()
-    expect(rt.read({ name: 'Rio', session, id: String(later!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'normal handled' })
-    const thirdRow = rows.find((entry) => entry.session === 'group:' + third.id)
-    expect(thirdRow).toBeDefined()
-    expect(rt.read({ name: 'Rio', session: 'group:' + third.id, id: String(thirdRow!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'third handled' })
-  })
+  expect(bridge.pending()).toEqual([])
   const before = rt.recent('Rio').length
   await rt.groupPoll()
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await rt.lifecycleTick()
+  expect(rt.recent('Rio').length).toBe(before)
+  advance(400000)
+  const expired = rt.lifecycleStatus('Rio')
+  expect(expired.focus[0]!.focus).toBeNull()
+})
+
+test('@Being urgent poll wakes immediately without subconscious and lifecycle poll/tick do not duplicate', async () => {
+  const auto = setup({ env: { FRIDAY_BEING_GROUP_POLL_MS: '10' } })
+  await auto.seed()
+  const session = 'group:' + auto.group.id
+  auto.bridge.receive(auto.group.id, { senderId: 'bob', text: '@Rio urgent', mentions: ['Rio'] })
+  auto.models.push(tool('group_send', { group: auto.group.id, text: 'urgent reply' }), answer('urgent done'))
+  const autoRows = await groupRows(auto.rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(auto.rt, session, String(autoRows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'urgent done',
+    }),
+  )
+  expect(auto.requests.some((body) => body.includes('subconscious focus pass'))).toBe(false)
+  expect(auto.bridge.read(auto.group.id, '').messages).toEqual(
+    expect.arrayContaining([expect.objectContaining({ senderId: 'Rio', text: 'urgent reply' })]),
+  )
+  expect(auto.models).toEqual([])
+
+  const concurrent = setup()
+  await concurrent.seed()
+  const concurrentSession = 'group:' + concurrent.group.id
+  concurrent.bridge.receive(concurrent.group.id, { senderId: 'bob', text: '@Rio again', mentions: ['Rio'] })
+  concurrent.models.push(tool('group_send', { group: concurrent.group.id, text: 'one reply' }), answer('once'))
+  await Promise.all([concurrent.rt.groupPoll(), concurrent.rt.groupPoll(), concurrent.rt.lifecycleTick()])
+  const rows = await groupRows(concurrent.rt, concurrentSession)
+  await vi.waitFor(() =>
+    expect(replyDone(concurrent.rt, concurrentSession, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'once',
+    }),
+  )
+  expect(concurrent.rt.recent('Rio').filter((entry) => entry.session === concurrentSession)).toHaveLength(1)
+  expect(concurrent.models).toEqual([])
+})
+
+test('group turn may choose not to reply; consecutive messages stay in transcript without duplicate broadcasts', async () => {
+  const { bridge, group, models, rt, seed, advance } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'anyone?' })
+  bridge.receive(group.id, { senderId: 'bob', text: 'also me' })
+  models.push(focusReply([slice(session, 'skip')]), answer('I will not reply'))
+  await rt.lifecycleTick()
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  advance(120000)
+  await rt.lifecycleTick()
+  const rows = await groupRows(rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'I will not reply',
+    }),
+  )
+  expect(bridge.read(group.id, '').messages.map((message) => message.text)).toEqual(['anyone?', 'also me'])
+  expect(rt.sessions.read('Rio', session).map((message) => message.text)).toEqual(
+    expect.arrayContaining(['anyone?', 'also me', 'I will not reply']),
+  )
+  expect(bridge.pending()).toEqual([])
+  const before = rt.recent('Rio').length
+  await rt.lifecycleTick()
   expect(rt.recent('Rio').length).toBe(before)
 })
 
-test('auto polling wakes on unread group messages', async () => {
-  const { bridge, group, models, rt, seed } = setup({ env: { FRIDAY_BEING_GROUP_POLL_MS: '10' } })
-  await seed()
-  bridge.receive(group.id, { senderId: 'bob', text: 'auto hello' })
-  models.push(answer('auto reply'))
-  const session = 'group:' + group.id
-  await vi.waitFor(() => {
-    const row = rt.recent('Rio').find((entry) => entry.session === session)
-    expect(row).toBeDefined()
-    expect(rt.read({ name: 'Rio', session, id: String(row!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'auto reply' })
-  })
-})
-
-test('observer group membership never wakes the Being', async () => {
-  const { bridge, group, models, rt, seed } = setup({ role: 'observer' })
-  await seed()
-  bridge.receive(group.id, { senderId: 'bob', text: '@Rio hello' })
-  await rt.groupPoll()
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  expect(rt.recent('Rio').filter((entry) => entry.session === 'group:' + group.id)).toEqual([])
-  expect(models).toEqual([])
-})
-
-test('group polling handles missing bridge, empty library, default being and unknown target', async () => {
-  const noBridge = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_URL: '' } })
-  await noBridge.rt.groupPoll()
-  const empty = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_BEING: undefined, FRIDAY_BEING_GROUP_POLL_MS: undefined } })
-  await empty.rt.groupPoll()
-  await empty.seed()
-  await empty.rt.groupPoll()
-  const unknown = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Ghost' } })
-  await unknown.seed()
-  await unknown.rt.groupPoll()
-  const noToken = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_TOKEN: '' } })
-  await noToken.rt.groupPoll()
-  const firstWake = setup()
-  bridge0(firstWake.bridge).receive(firstWake.group.id, { senderId: 'bob', text: 'before seed' })
-  const lib = client.openLibrary(firstWake.dir, { FRIDAY_BEING_CRITIC_TOKENS: '0' })
-  try {
-    lib.open(identity, model)
-    expect(lib.list().map((entry) => entry.name)).toContain('Rio')
-  } finally {
-    lib.close()
-  }
-  firstWake.models.push(answer('from prior-less wake'))
-  await firstWake.rt.groupPoll()
-  await vi.waitFor(() => {
-    const row = firstWake.rt.recent('Rio').find((entry) => entry.session === 'group:' + firstWake.group.id)
-    expect(row).toBeDefined()
-  })
-})
-function bridge0(bridge: InMemoryGroupBridge) {
-  return bridge
-}
-
-
-test('closing runtime clears queued group wake timers', async () => {
-  const { bridge, group, models, rt, seed } = setup({ manualClose: true })
+test('subconscious failures and timeouts fall back to deterministic focus', async () => {
+  const { bridge, group, models, rt, seed, advance } = setup({ env: { FRIDAY_BEING_FOCUS_TIMEOUT_MS: '10' } })
   await seed()
   const session = 'group:' + group.id
   bridge.receive(group.id, { senderId: 'bob', text: 'first' })
-  models.push(tool('group_create', { title: 'Held', members: 'bob' }))
-  await rt.groupPoll()
-  const key = await waitApproval(rt, session)
-  expect(key.id).toBeTruthy()
-  bridge.receive(group.id, { senderId: 'bob', text: 'queued' })
-  await rt.groupPoll()
+  models.push(answer('not json'))
+  await rt.lifecycleTick()
+  advance(120000)
+  models.push(answer('fallback handled'))
+  await rt.lifecycleTick()
+  let rows = await groupRows(rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'fallback handled',
+    }),
+  )
+  bridge.receive(group.id, { senderId: 'bob', text: 'second' })
+  models.push(new Promise<Response>(() => {}))
+  await rt.lifecycleTick()
+  advance(120000)
+  models.push(answer('timeout handled'))
+  await rt.lifecycleTick()
+  rows = await groupRows(rt, session, 2)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'timeout handled',
+    }),
+  )
+})
+
+test('lifecycle loop starts automatically and processes when nextCheckAt is due', async () => {
+  const { bridge, group, models, requests, rt, seed, advance } = setup({
+    env: { FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '10' },
+    manualClose: true,
+  })
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'auto hello' })
+  models.push(focusReply([slice(session, 'auto')]), answer('auto reply'))
+  await vi.waitFor(() =>
+    expect(requests.some((body) => body.includes('subconscious focus pass'))).toBe(true),
+  )
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  advance(120000)
+  const rows = await groupRows(rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'auto reply',
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toHaveLength(1)
+  const before = requests.length
   await rt.close()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(requests.length).toBe(before)
+  await rt.groupPoll()
+  await rt.lifecycleTick()
+})
+
+test('concurrent lifecycle ticks are single-flight and observer never wakes', async () => {
+  const { bridge, group, models, rt, seed, advance } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'single' })
+  models.push(focusReply([slice(session, 'single')]))
+  await rt.lifecycleTick()
+  advance(120000)
+  models.push(answer('single done'))
+  await Promise.all([rt.lifecycleTick(), rt.lifecycleTick()])
+  const rows = await groupRows(rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'single done',
+    }),
+  )
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toHaveLength(1)
+  const observer = setup({ role: 'observer' })
+  await observer.seed()
+  observer.bridge.receive(observer.group.id, { senderId: 'bob', text: '@Rio hello', mentions: ['Rio'] })
+  await observer.rt.groupPoll()
+  await observer.rt.lifecycleTick()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(observer.rt.recent('Rio').filter((entry) => entry.session === 'group:' + observer.group.id)).toEqual([])
+  expect(observer.models).toEqual([])
+})
+
+test('active turn skips poll/tick and keeps unread pending for retry without BUSY loss', async () => {
+  const { bridge, group, models, rt, seed, advance } = setup()
+  await seed()
+  let release!: (response: Response) => void
+  const gate = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  models.push(gate)
+  const activeTask = rt.submit({ name: 'Rio', session: 'desk', id: 'busy', identity, model, cwd: join(), message: 'hold' })
+  await vi.waitFor(() => expect(rt.busy()).toBe(true))
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'wait' })
+  await rt.groupPoll()
+  await rt.lifecycleTick()
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  expect(bridge.pending()).toHaveLength(1)
+  release(answer('done'))
+  await activeTask
+  models.push(focusReply([slice(session, 'after busy')]))
+  await rt.lifecycleTick()
+  expect(bridge.pending()).toHaveLength(1)
+  advance(120000)
+  models.push(answer('after busy'))
+  await rt.lifecycleTick()
+  const rows = await groupRows(rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'after busy',
+    }),
+  )
+  expect(bridge.pending()).toEqual([])
+})
+
+test('failed wake keeps unread and restart recovers from persisted focus', async () => {
+  const failed = setup({ manualClose: true })
+  failed.bridge.receive(failed.group.id, { senderId: 'bob', text: 'retry me' })
+  const lib = client.openLibrary(failed.dir, { FRIDAY_BEING_CRITIC_TOKENS: '0' })
+  try {
+    lib.open(identity, model)
+  } finally {
+    lib.close()
+  }
+  await failed.rt.lifecycleTick()
+  failed.advance(120000)
+  await failed.rt.lifecycleTick()
+  const rows = failed.rt.recent('Rio').filter((entry) => entry.session === 'group:' + failed.group.id)
+  expect(rows).toHaveLength(1)
+  expect(failed.rt.read({ name: 'Rio', session: 'group:' + failed.group.id, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({ type: 'error' })
+  expect(failed.bridge.pending()).toHaveLength(1)
+  await failed.rt.close()
+  let now = 1_000_000 + 120000
+  const restarted = client.openRuntime(
+    failed.dir,
+    failed.env,
+    failed.transport as unknown as typeof fetch,
+    undefined,
+    undefined,
+    { now: () => now },
+  )
+  onTestFinished(() => restarted.close())
+  failed.models.push(answer('seed restart'), answer('recovered after restart'))
+  await restarted.submit({ name: 'Rio', session: 'desk', id: 'restart-seed', identity, model, cwd: failed.dir, message: 'hello' })
+  await restarted.lifecycleTick()
+  await vi.waitFor(() => {
+    const restartedRows = restarted.recent('Rio').filter((entry) => entry.session === 'group:' + failed.group.id)
+    expect(restartedRows.length).toBe(2)
+    expect(restarted.read({ name: 'Rio', session: 'group:' + failed.group.id, id: String(restartedRows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'recovered after restart',
+    })
+  })
+  expect(failed.bridge.pending()).toEqual([])
+  now += 1
+})
+
+test('nextCheckAt persists across restart and cached focus is reused', async () => {
+  const first = setup({ manualClose: true })
+  await first.seed()
+  const session = 'group:' + first.group.id
+  first.bridge.receive(first.group.id, { senderId: 'bob', text: 'persist schedule' })
+  first.models.push(focusReply([slice(session, 'persisted', { pollAfterMs: 60000 })]))
+  await first.rt.lifecycleTick()
+  expect(first.requests.some((body) => body.includes('subconscious focus pass'))).toBe(true)
+  expect(first.rt.lifecycleFocus('Rio')!.sessions[0]).toMatchObject({ summary: 'persisted', nextCheckAt: 1_060_000 })
+  expect(first.rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  await first.rt.close()
+  let now = 1_000_000
+  const restarted = client.openRuntime(
+    first.dir,
+    first.env,
+    first.transport as unknown as typeof fetch,
+    undefined,
+    undefined,
+    { now: () => now },
+  )
+  onTestFinished(() => restarted.close())
+  first.models.push(answer('seed restarted'))
+  await restarted.submit({ name: 'Rio', session: 'desk', id: 'restart-seed', identity, model, cwd: first.dir, message: 'hello' })
+  const focusCalls = first.requests.length
+  expect(restarted.lifecycleFocus('Rio')!.sessions[0]).toMatchObject({ summary: 'persisted', nextCheckAt: 1_060_000 })
+  await restarted.lifecycleTick()
+  expect(first.requests.length).toBe(focusCalls)
+  expect(restarted.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  now += 59999
+  await restarted.lifecycleTick()
+  expect(restarted.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  expect(first.requests.length).toBe(focusCalls)
+  now += 1
+  first.models.push(answer('after restart due'))
+  await restarted.lifecycleTick()
+  const rows = await vi.waitFor(() => {
+    const found = restarted.recent('Rio').filter((entry) => entry.session === session)
+    expect(found.length).toBe(1)
+    return found
+  })
+  await vi.waitFor(() =>
+    expect(restarted.read({ name: 'Rio', session, id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'after restart due',
+    }),
+  )
+  expect(first.requests.length).toBe(focusCalls + 1)
+  expect(first.bridge.pending()).toEqual([])
+})
+
+test('lifecycle recovers from pending failures and database locks without losing messages', async () => {
+  const failing = setup({ pendingFailures: 1 })
+  await failing.seed()
+  const session = 'group:' + failing.group.id
+  failing.bridge.receive(failing.group.id, { senderId: 'bob', text: 'after failure' })
+  await failing.rt.groupPoll()
+  expect(failing.rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  failing.models.push(focusReply([slice(session, 'recovered')]))
+  await failing.rt.lifecycleTick()
+  failing.advance(120000)
+  failing.models.push(answer('recovered from poll error'))
+  await failing.rt.lifecycleTick()
+  const recovered = await groupRows(failing.rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(failing.rt, session, String(recovered[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'recovered from poll error',
+    }),
+  )
+
+  const locked = setup()
+  await locked.seed()
+  const lockedSession = 'group:' + locked.group.id
+  locked.bridge.receive(locked.group.id, { senderId: 'bob', text: 'locked' })
+  const lock = new DatabaseSync(join(locked.dir, '.friday', 'being', 'memory.sqlite'))
+  lock.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;')
+  try {
+    await locked.rt.lifecycleTick()
+  } finally {
+    lock.exec('ROLLBACK')
+    lock.close()
+  }
+  expect(locked.rt.recent('Rio').filter((entry) => entry.session === lockedSession)).toEqual([])
+  expect(locked.bridge.pending()).toHaveLength(1)
+  locked.models.push(focusReply([slice(lockedSession, 'unlocked')]))
+  await locked.rt.lifecycleTick()
+  locked.advance(120000)
+  locked.models.push(answer('recovered from lock'))
+  await locked.rt.lifecycleTick()
+  const unlocked = await groupRows(locked.rt, lockedSession)
+  await vi.waitFor(() =>
+    expect(replyDone(locked.rt, lockedSession, String(unlocked[0]!.id))).toMatchObject({
+      type: 'done',
+      output: 'recovered from lock',
+    }),
+  )
+})
+
+test('polling handles missing bridge, empty library, default being and unknown target', async () => {
+  const noBridge = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_URL: '' }, manualClose: true })
+  await noBridge.rt.groupPoll()
+  await noBridge.rt.lifecycleTick()
+  await noBridge.rt.close()
+  await noBridge.rt.groupPoll()
+  await noBridge.rt.lifecycleTick()
+  const empty = setup({
+    env: {
+      FRIDAY_BEING_GROUP_BRIDGE_BEING: undefined,
+      FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: undefined,
+      FRIDAY_BEING_GROUP_POLL_MS: undefined,
+    },
+  })
+  await empty.rt.groupPoll()
+  await empty.rt.lifecycleTick()
+  await empty.seed()
+  await empty.rt.groupPoll()
+  await empty.rt.lifecycleTick()
+  const unknown = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Ghost' } })
+  await unknown.seed()
+  await unknown.rt.groupPoll()
+  await unknown.rt.lifecycleTick()
+  const noToken = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_TOKEN: '' } })
+  await noToken.rt.groupPoll()
+  await noToken.rt.lifecycleTick()
+})
+
+class ChatFake {
+  groups = new Map<string, { id: string; title: string; members: { id: string; name: string; kind: 'human' | 'agent'; role: 'participant' | 'observer' }[] }>()
+  messages = new Map<string, { id: string; group: string; senderId: string; senderName: string; senderKind: 'human' | 'agent'; text: string; at: number; mentions?: string[] }[]>()
+  reads = new Map<string, number>()
+  headers = new Set<string>()
+  seq = 0
+  addGroup(id: string, title: string, members: { id: string; role: 'participant' | 'observer' }[]) {
+    this.groups.set(id, {
+      id,
+      title,
+      members: members.map((member) => ({
+        id: member.id,
+        name: member.id === 'owner' ? 'Owner' : member.id,
+        kind: member.id === 'owner' ? 'human' : 'agent',
+        role: member.role,
+      })),
+    })
+    this.messages.set(id, [])
+  }
+  receive(group: string, input: { senderId: string; text: string; mentions?: string[] }) {
+    const message = {
+      id: 'm' + ++this.seq,
+      group,
+      senderId: input.senderId,
+      senderName: input.senderId,
+      senderKind: 'agent' as const,
+      text: input.text,
+      at: 100,
+      ...(input.mentions ? { mentions: input.mentions } : {}),
+    }
+    this.messages.get(group)!.push(message)
+    return message
+  }
+  pending(being: string) {
+    const result = []
+    for (const info of this.groups.values()) {
+      const self = info.members.find((member) => member.id === being)
+      if (!self || self.role === 'observer') continue
+      const all = this.messages.get(info.id)!
+      const unread = all.slice(this.reads.get(being + ':' + info.id) ?? 0).filter((message) => message.senderId !== being)
+      if (!unread.length) continue
+      result.push({
+        group: info,
+        messages: unread,
+        unread: unread.length,
+        mentionsSelf: unread.some(
+          (message) => message.mentions?.includes(being) || message.text.includes('@' + being),
+        ),
+      })
+    }
+    return result
+  }
+  send(being: string, group: string, text: string) {
+    return this.receive(group, { senderId: being, text })
+  }
+  read(being: string, group: string) {
+    const all = this.messages.get(group)!
+    this.reads.set(being + ':' + group, all.length)
+    return { group: this.groups.get(group)!, messages: all.slice(-4), nextBefore: null }
+  }
+}
+
+function setupMulti() {
+  const dir = mkdtempSync(join(tmpdir(), 'multi-rt-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = new ChatFake()
+  fake.addGroup('g1', '读书会', [
+    { id: 'Rio', role: 'participant' },
+    { id: 'Nova', role: 'participant' },
+    { id: 'Third', role: 'observer' },
+    { id: 'bob', role: 'participant' },
+    { id: 'owner', role: 'observer' },
+  ])
+  const models: (Response | Promise<Response>)[] = []
+  const requests: string[] = []
+  const transport = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const textUrl = String(url)
+    if (!textUrl.startsWith(base)) {
+      if (init?.body) requests.push(String(init.body))
+      const next = models.shift()
+      if (!next) throw Error('UNEXPECTED_MODEL ' + textUrl)
+      return next
+    }
+    const headers = (init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe('Bearer secret')
+    const being = headers['X-Friday-Being']
+    expect(being).toBeTruthy()
+    fake.headers.add(being!)
+    const parsed = new URL(textUrl)
+    const path = parsed.pathname.slice(new URL(base).pathname.length)
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+    if (path === '/pending' && method === 'GET') return Response.json(fake.pending(being!))
+    const match = /^\/groups\/([^/]+)\/(members|messages)$/u.exec(path)
+    if (match) {
+      const id = decodeURIComponent(match[1]!)
+      if (match[2] === 'members' && method === 'GET') return Response.json(fake.groups.get(id)!)
+      if (match[2] === 'messages' && method === 'POST')
+        return Response.json(fake.send(being!, id, String(body.text)))
+      if (match[2] === 'messages' && method === 'GET')
+        return Response.json(fake.read(being!, id))
+    }
+    throw Error('UNKNOWN_GROUP_ROUTE ' + method + ' ' + path)
+  })
+  const env = {
+    FRIDAY_BEING_CRITIC_TOKENS: '0',
+    FRIDAY_BEING_GROUP_BRIDGE_URL: base,
+    FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 'secret',
+    FRIDAY_BEING_GROUP_BRIDGE_BEINGS: '*',
+    FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '60000',
+    FRIDAY_BEING_GROUP_POLL_MS: '60000',
+  }
+  let now = 1_000_000
+  const rt = client.openRuntime(
+    dir,
+    env,
+    transport as unknown as typeof fetch,
+    undefined,
+    undefined,
+    { now: () => now },
+  )
+  onTestFinished(() => rt.close())
+  async function seedBeing(name: string) {
+    models.push(answer('seed ' + name))
+    await rt.submit({
+      name,
+      session: 'desk',
+      id: 'seed-' + name,
+      identity: { ...identity, name },
+      model,
+      cwd: dir,
+      message: 'hello',
+    })
+  }
+  return {
+    dir,
+    fake,
+    models,
+    requests,
+    rt,
+    seedBeing,
+    advance: (ms: number) => {
+      now += ms
+    },
+  }
+}
+
+test('multiple local Beings get their own pending, focus slice and reply choice', async () => {
+  const { fake, models, requests, rt, seedBeing, advance } = setupMulti()
+  await seedBeing('Rio')
+  await seedBeing('Nova')
+  await seedBeing('Third')
+  fake.receive('g1', { senderId: 'bob', text: '大家好' })
+  await rt.groupPoll()
+  expect(rt.recent('Rio').filter((row) => row.session === 'group:g1')).toEqual([])
+  models.push(
+    focusReply([slice('group:g1', 'rio focus')], ['rio global']),
+    focusReply([slice('group:g1', 'nova focus')], ['nova global']),
+  )
+  await rt.lifecycleTick()
+  expect(rt.recent('Rio').filter((row) => row.session === 'group:g1')).toEqual([])
+  expect(rt.recent('Nova').filter((row) => row.session === 'group:g1')).toEqual([])
+  advance(120000)
+  models.push(
+    tool('group_send', { group: 'group:g1', text: 'Rio reply' }),
+    answer('Rio assistant text'),
+    answer('Nova stays silent'),
+  )
+  await rt.lifecycleTick()
+  await vi.waitFor(() => {
+    const rio = rt.recent('Rio').filter((row) => row.session === 'group:g1')
+    const nova = rt.recent('Nova').filter((row) => row.session === 'group:g1')
+    expect(rio).toHaveLength(1)
+    expect(nova).toHaveLength(1)
+    expect(rt.read({ name: 'Rio', session: 'group:g1', id: String(rio[0]!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'Rio assistant text' })
+    expect(rt.read({ name: 'Nova', session: 'group:g1', id: String(nova[0]!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'Nova stays silent' })
+  })
+  expect(fake.headers).toEqual(new Set(['Rio', 'Nova', 'Third']))
+  expect(fake.messages.get('g1')!.map((message) => [message.senderId, message.text])).toEqual(
+    expect.arrayContaining([['Rio', 'Rio reply']]),
+  )
+  expect(fake.messages.get('g1')!.some((message) => message.text === 'Nova stays silent' || message.text === 'Rio assistant text')).toBe(false)
+  const turns = requests.filter((body) => body.includes('group id = g1'))
+  expect(turns).toHaveLength(3)
+  expect(turns.some((body) => body.includes('rio focus') && !body.includes('nova focus'))).toBe(true)
+  expect(turns.some((body) => body.includes('nova focus') && !body.includes('rio focus'))).toBe(true)
+  expect(rt.recent('Third').filter((row) => row.session === 'group:g1')).toEqual([])
+  expect(fake.pending('Third')).toEqual([])
+  const before = requests.length
+  await rt.groupPoll()
+  await rt.lifecycleTick()
+  expect(requests.length).toBe(before)
+})
+
+test('@Being urgent fast path runs before other Beings normal subconscious pass', async () => {
+  const { fake, models, requests, rt, seedBeing, advance } = setupMulti()
+  await seedBeing('Rio')
+  await seedBeing('Nova')
+  fake.receive('g1', { senderId: 'bob', text: '@Nova urgent', mentions: ['Nova'] })
+  expect(fake.pending('Nova')[0]!.mentionsSelf).toBe(true)
+  expect(fake.pending('Rio')[0]!.mentionsSelf).toBe(false)
+  models.push(
+    answer('Nova urgent done'),
+    focusReply([slice('group:g1', 'rio normal focus')]),
+  )
+  await rt.lifecycleTick()
+  await vi.waitFor(() => {
+    const nova = rt.recent('Nova').filter((row) => row.session === 'group:g1')
+    expect(nova).toHaveLength(1)
+    expect(rt.read({ name: 'Nova', session: 'group:g1', id: String(nova[0]!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'Nova urgent done' })
+  })
+  expect(rt.recent('Rio').filter((row) => row.session === 'group:g1')).toEqual([])
+  const urgentTurn = requests.findIndex((body) => body.includes('group id = g1'))
+  const normalFocus = requests.findIndex((body) => body.includes('subconscious focus pass'))
+  expect(urgentTurn).toBeGreaterThanOrEqual(0)
+  expect(normalFocus).toBeGreaterThan(urgentTurn)
+  advance(120000)
+  models.push(answer('Rio normal silent'))
+  await rt.lifecycleTick()
+  await vi.waitFor(() => {
+    const rio = rt.recent('Rio').filter((row) => row.session === 'group:g1')
+    expect(rio).toHaveLength(1)
+    expect(rt.read({ name: 'Rio', session: 'group:g1', id: String(rio[0]!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'Rio normal silent' })
+  })
+  expect(fake.messages.get('g1')!.some((message) => message.text === 'Nova urgent done' || message.text === 'Rio normal silent')).toBe(false)
+})
+
+
+test('markRead failures are traced and keep unread pending', async () => {
+  const { bridge, group, models, rt, seed, advance } = setup({ readFailures: 1 })
+  await seed()
+  const session = 'group:' + group.id
+  bridge.receive(group.id, { senderId: 'bob', text: 'mark read failure' })
+  models.push(focusReply([slice(session, 'mark read')]))
+  await rt.lifecycleTick()
+  advance(120000)
+  models.push(answer('done without read tool'))
+  await rt.lifecycleTick()
+  const rows = await groupRows(rt, session)
+  await vi.waitFor(() =>
+    expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({ type: 'done' }),
+  )
+  const events = rt.lifecycleStatus('Rio').events
+  expect(events.find((event) => event.type === 'markRead')?.data).toMatchObject({ result: 'error' })
+  expect(bridge.pending()).toHaveLength(1)
+})
+
+
+test('urgent group poll while active traces busy and keeps pending', async () => {
+  const { bridge, group, models, rt, seed } = setup()
+  await seed()
+  let release!: (response: Response) => void
+  const gate = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  models.push(gate)
+  const activeTask = rt.submit({ name: 'Rio', session: 'desk', id: 'busy-urgent', identity, model, cwd: join(), message: 'hold' })
+  await vi.waitFor(() => expect(rt.busy()).toBe(true))
+  bridge.receive(group.id, { senderId: 'bob', text: '@Rio busy urgent', mentions: ['Rio'] })
+  await rt.groupPoll()
+  expect(bridge.pending()).toHaveLength(1)
+  expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'wake.busy')?.data).toMatchObject({ reason: 'active' })
+  release(answer('done'))
+  await activeTask
 })

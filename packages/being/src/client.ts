@@ -195,6 +195,7 @@ export function openLibrary(
       mode?: string,
       transport?: CompatibleOptions['transport'],
       groupTransport?: CompatibleOptions['transport'],
+      trace?: (type: string, data: Record<string, unknown>) => void,
     ) => {
       if (config) validateProvider(config)
       const defaults = () => {
@@ -214,6 +215,7 @@ export function openLibrary(
         sharedLane,
         () => accounts().provider(identity.name, transport ?? config?.transport),
         groupTransport ?? transport,
+        trace,
       )
     },
     close: () => {
@@ -292,6 +294,7 @@ function connectBeing(
   lane = { tail: Promise.resolve() as Promise<unknown> },
   plan?: () => ModelProvider | undefined,
   groupWire?: CompatibleOptions['transport'],
+  trace?: (type: string, data: Record<string, unknown>) => void,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const configuration = () => defaults()
@@ -326,6 +329,7 @@ function connectBeing(
       { id: identity.name, name: identity.name },
       groupTransport,
       person.sessions,
+      trace,
     )
     if (groupTools) pluginTools.push(groupTools)
   }
@@ -511,6 +515,7 @@ function connectBeing(
     attachments?: readonly ImageAttachment[],
     recordUser = true,
     replyTo?: string,
+    focus?: string,
   ): Promise<Reply> {
     const driver = plan?.() ?? configured()
     if (!driver) throw Error('MISSING_PROVIDER')
@@ -531,6 +536,7 @@ function connectBeing(
           attachments,
           recordUser,
           replyTo,
+          focus,
         ),
       )
     } finally {
@@ -549,6 +555,7 @@ function connectBeing(
     attachments?: readonly ImageAttachment[],
     recordUser = true,
     replyTo?: string,
+    focus?: string,
   ): Promise<Reply> {
     const toolProviders = channel ? [channel.tools, ...plugins] : plugins
     const readTools = new Set(
@@ -672,6 +679,7 @@ function connectBeing(
         ...(attachments?.length ? { attachments: [...attachments] } : {}),
         ...(recordUser ? {} : { recordUser: false }),
         ...(replyTo ? { replyTo } : {}),
+        ...(focus ? { focus } : {}),
       },
       counted,
       signal,
