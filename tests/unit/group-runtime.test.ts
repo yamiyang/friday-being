@@ -103,9 +103,11 @@ test('Chat group message wakes Being, replies through group.send and does not re
   )
   await rt.groupPoll()
   const session = 'group:' + group.id
-  const key = await waitApproval(rt, session)
-  expect(rt.approve(key, rt.read(key, 0)!.events.find((event) => event.type === 'approval')!.id, true)).toBe(true)
-  await vi.waitFor(() => expect(rt.read(key, 0)?.reply).toMatchObject({ type: 'done' }))
+  await vi.waitFor(() => {
+    const row = rt.recent('Rio').find((entry) => entry.session === session)
+    expect(row).toBeDefined()
+    expect(rt.read({ name: 'Rio', session, id: String(row!.id) }, 0)?.reply).toMatchObject({ type: 'done', output: 'replied' })
+  })
   expect(bridge.read(group.id, '').messages).toEqual(
     expect.arrayContaining([expect.objectContaining({ senderId: 'Rio', text: 'Hello everyone' })]),
   )
@@ -129,7 +131,7 @@ test('@Being group mention preempts queued normal groups and is delivered once',
   const third = bridge.create('Third', ['bob'])
   const session = 'group:' + group.id
   bridge.receive(group.id, { senderId: 'bob', text: 'normal message' })
-  models.push(tool('group_send', { group: group.id, text: 'first reply' }), answer('first done'))
+  models.push(tool('group_create', { title: 'Held', members: 'bob' }), answer('first done'))
   await rt.groupPoll()
   const key = await waitApproval(rt, session)
   bridge.receive(group.id, { senderId: 'bob', text: 'later normal' })
@@ -219,7 +221,7 @@ test('closing runtime clears queued group wake timers', async () => {
   await seed()
   const session = 'group:' + group.id
   bridge.receive(group.id, { senderId: 'bob', text: 'first' })
-  models.push(tool('group_send', { group: group.id, text: 'hold' }))
+  models.push(tool('group_create', { title: 'Held', members: 'bob' }))
   await rt.groupPoll()
   const key = await waitApproval(rt, session)
   expect(key.id).toBeTruthy()
