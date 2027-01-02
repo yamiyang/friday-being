@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { createServer, request as httpRequest } from 'node:http'
 import * as client from '../../packages/being/src/client.js'
 import { openBeing } from '../../packages/being/src/index.js'
 import { InMemoryGroupBridge } from '../../packages/being/src/group.js'
@@ -692,7 +693,7 @@ class ChatFake {
   }
 }
 
-function setupMulti() {
+function setupMulti(options: { extraMembers?: { id: string; role: 'participant' | 'observer' }[]; failingBeing?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'multi-rt-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const fake = new ChatFake()
@@ -702,6 +703,7 @@ function setupMulti() {
     { id: 'Third', role: 'observer' },
     { id: 'bob', role: 'participant' },
     { id: 'owner', role: 'observer' },
+    ...(options.extraMembers ?? []),
   ])
   const models: (Response | Promise<Response>)[] = []
   const requests: string[] = []
@@ -715,14 +717,17 @@ function setupMulti() {
     }
     const headers = (init?.headers ?? {}) as Record<string, string>
     expect(headers.Authorization).toBe('Bearer secret')
-    const being = headers['X-Friday-Being']
+    const parsed = new URL(textUrl)
+    const being = parsed.searchParams.get('being')
     expect(being).toBeTruthy()
     fake.headers.add(being!)
-    const parsed = new URL(textUrl)
     const path = parsed.pathname.slice(new URL(base).pathname.length)
     const method = init?.method ?? 'GET'
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
-    if (path === '/pending' && method === 'GET') return Response.json(fake.pending(being!))
+    if (path === '/pending' && method === 'GET') {
+      if (options.failingBeing === being) return new Response('failed', { status: 500 })
+      return Response.json(fake.pending(being!))
+    }
     const match = /^\/groups\/([^/]+)\/(members|messages)$/u.exec(path)
     if (match) {
       const id = decodeURIComponent(match[1]!)
@@ -894,4 +899,265 @@ test('urgent group poll while active traces busy and keeps pending', async () =>
   expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'wake.busy')?.data).toMatchObject({ reason: 'active' })
   release(answer('done'))
   await activeTask
+})
+
+
+test('non-ASCII Being name uses encoded query and stale pending is reconciled without blocking', async () => {
+  const { fake, models, requests, rt, seedBeing, advance } = setupMulti({
+    extraMembers: [{ id: 'Frija 高手', role: 'participant' }],
+  })
+  await seedBeing('Frija 高手')
+  fake.receive('g1', { senderId: 'bob', text: '电影会 ???' })
+  models.push(focusReply([slice('group:g1', 'frija focus')]))
+  await rt.lifecycleTick()
+  expect(fake.headers).toContain('Frija 高手')
+  expect(requests.some((body) => body.includes('subconscious focus pass'))).toBe(true)
+  expect(rt.lifecycleFocus('Frija 高手')!.sessions[0]).toMatchObject({ summary: 'frija focus' })
+  advance(120000)
+  models.push(answer('Frija reply'))
+  await rt.lifecycleTick()
+  const rows = await vi.waitFor(() => {
+    const found = rt.recent('Frija 高手').filter((entry) => entry.session === 'group:g1')
+    expect(found.length).toBe(1)
+    return found
+  })
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Frija 高手', session: 'group:g1', id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'Frija reply',
+    }),
+  )
+  expect(requests.some((body) => body.includes('group id = g1'))).toBe(true)
+})
+
+test('one Being bridge failure does not block other Beings', async () => {
+  const { fake, models, rt, seedBeing, advance } = setupMulti({
+    extraMembers: [{ id: 'Frija 高手', role: 'participant' }],
+    failingBeing: 'Frija 高手',
+  })
+  await seedBeing('Frija 高手')
+  await seedBeing('Rio')
+  fake.receive('g1', { senderId: 'bob', text: '大家好' })
+  await rt.groupPoll()
+  expect(rt.lifecycleStatus('Frija 高手').events.find((event) => event.type === 'pending.error')).toBeDefined()
+  expect(fake.headers.has('Rio')).toBe(true)
+  models.push(focusReply([slice('group:g1', 'rio focus')]))
+  await rt.lifecycleTick()
+  expect(rt.lifecycleStatus('Frija 高手').events.filter((event) => event.type === 'pending.error').length).toBeGreaterThanOrEqual(1)
+  advance(120000)
+  models.push(answer('Rio still works'))
+  await rt.lifecycleTick()
+  const rows = await vi.waitFor(() => {
+    const found = rt.recent('Rio').filter((entry) => entry.session === 'group:g1')
+    expect(found.length).toBe(1)
+    return found
+  })
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Rio', session: 'group:g1', id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'Rio still works',
+    }),
+  )
+  expect(rt.recent('Frija 高手').filter((entry) => entry.session === 'group:g1')).toEqual([])
+})
+
+test('stale pending wallet is reconciled before new group and owner turns', async () => {
+  const { dir, bridge, group, models, rt, seed, advance } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  const space = '["local","self","Rio"]'
+  const memory = new DatabaseSync(join(dir, '.friday', 'being', 'memory.sqlite'))
+  const setStale = (event: string) => {
+    memory
+      .prepare('INSERT INTO wallets(space,interactive,maintenance,pending) VALUES(?,?,?,?) ON CONFLICT(space) DO UPDATE SET pending=excluded.pending')
+      .run(space, 1000, 1000, event)
+    memory
+      .prepare('INSERT INTO runs(space,event,activity,reserved,charged) VALUES(?,?,?,?,NULL) ON CONFLICT(space,event) DO UPDATE SET charged=NULL,reserved=excluded.reserved')
+      .run(space, event, 'interactive', 10)
+  }
+  try {
+    setStale('group:stale')
+    bridge.receive(group.id, { senderId: 'bob', text: 'retry stale group' })
+    models.push(focusReply([slice(session, 'stale group')]))
+    await rt.lifecycleTick()
+    const status = rt.lifecycleStatus('Rio')
+    expect(status.events.find((event) => event.type === 'wake.recover')?.data).toMatchObject({
+      event: 'group:stale',
+      action: 'reconciled',
+    })
+    advance(120000)
+    models.push(answer('after stale group'))
+    await rt.lifecycleTick()
+    const rows = await groupRows(rt, session)
+    await vi.waitFor(() =>
+      expect(replyDone(rt, session, String(rows[0]!.id))).toMatchObject({
+        type: 'done',
+        output: 'after stale group',
+      }),
+    )
+    expect(bridge.pending()).toEqual([])
+    setStale('owner:stale')
+    models.push(answer('owner after stale'))
+    await rt.submit({ name: 'Rio', session: 'desk', id: 'owner-new', identity, model, cwd: dir, message: 'hello again' })
+    expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'wake.recover' && (event.data as { event?: string }).event === 'owner:stale')).toBeDefined()
+    const ownerRow = rt.recent('Rio').find((entry) => entry.id === 'owner-new')
+    expect(ownerRow).toBeDefined()
+    expect(rt.read({ name: 'Rio', session: 'desk', id: 'owner-new' }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: 'owner after stale',
+    })
+  } finally {
+    memory.close()
+  }
+})
+
+test('real HTTP Chat bridge accepts non-ASCII query Being and recovers stale pending', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'http-bridge-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const seen: string[] = []
+  let read = false
+  const groupInfo = {
+    id: 'g1',
+    title: '电影会',
+    members: [
+      { id: 'Frija 高手', name: 'Frija 高手', kind: 'agent', role: 'participant' },
+      { id: 'bob', name: 'bob', kind: 'agent', role: 'participant' },
+      { id: 'owner', name: 'Owner', kind: 'human', role: 'observer' },
+    ],
+  }
+  const message = { id: 'm1', group: 'g1', senderId: 'bob', senderName: 'bob', senderKind: 'agent', text: '电影会 ???', at: 100 }
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    seen.push(url.pathname + url.search)
+    const being = url.searchParams.get('being')
+    response.setHeader('content-type', 'application/json')
+    if (being !== 'Frija 高手') {
+      response.statusCode = 400
+      response.end('{"error":"UNKNOWN_BEING"}')
+      return
+    }
+    if (url.pathname.endsWith('/pending')) {
+      response.end(JSON.stringify(read ? [] : [{ group: groupInfo, messages: [message], unread: 1, mentionsSelf: false }]))
+      return
+    }
+    if (url.pathname.endsWith('/messages')) {
+      if (request.method === 'GET') read = true
+      response.end(JSON.stringify({ group: groupInfo, messages: [message], nextBefore: null }))
+      return
+    }
+    response.statusCode = 404
+    response.end('{}')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  const base = `http://127.0.0.1:${port}/local/v1/group-bridge`
+  const models: (Response | Promise<Response>)[] = []
+  const transport = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const target = String(url)
+    if (target.startsWith(base)) {
+      return new Promise<Response>((resolve, reject) => {
+        const parsed = new URL(target)
+        const outgoing = httpRequest(
+          {
+            hostname: parsed.hostname,
+            port: parsed.port,
+            path: parsed.pathname + parsed.search,
+            method: init?.method ?? 'GET',
+            headers: (init?.headers ?? {}) as Record<string, string>,
+          },
+          (incoming) => {
+            let data = ''
+            incoming.on('data', (chunk) => {
+              data += String(chunk)
+            })
+            incoming.on('end', () => {
+              const status = incoming.statusCode ?? 500
+              resolve({
+                ok: status >= 200 && status < 300,
+                status,
+                json: async () => JSON.parse(data),
+                text: async () => data,
+              } as unknown as Response)
+            })
+          },
+        )
+        outgoing.on('error', reject)
+        if (init?.body) outgoing.write(String(init.body))
+        outgoing.end()
+      })
+    }
+    const next = models.shift()
+    if (!next) throw Error('UNEXPECTED_MODEL ' + target)
+    return next
+  })
+  let now = 1_000_000
+  const env = {
+    FRIDAY_BEING_CRITIC_TOKENS: '0',
+    FRIDAY_BEING_GROUP_BRIDGE_URL: base,
+    FRIDAY_BEING_GROUP_BRIDGE_TOKEN: 'secret',
+    FRIDAY_BEING_GROUP_BRIDGE_BEINGS: '*',
+    FRIDAY_BEING_LIFECYCLE_INTERVAL_MS: '60000',
+    FRIDAY_BEING_GROUP_POLL_MS: '60000',
+  }
+  const rt = client.openRuntime(dir, env, transport as unknown as typeof fetch, undefined, undefined, { now: () => now })
+  onTestFinished(() => rt.close())
+  const frija = { ...identity, name: 'Frija 高手' }
+  models.push(answer('seed frija'))
+  await rt.submit({ name: 'Frija 高手', session: 'desk', id: 'seed-frija', identity: frija, model, cwd: dir, message: 'hello' })
+  const memory = new DatabaseSync(join(dir, '.friday', 'being', 'memory.sqlite'))
+  try {
+    const space = '["local","self","Frija 高手"]'
+    memory.prepare('INSERT INTO wallets(space,interactive,maintenance,pending) VALUES(?,?,?,?) ON CONFLICT(space) DO UPDATE SET pending=excluded.pending').run(space, 1000, 1000, 'group:stale')
+    memory.prepare("INSERT INTO runs(space,event,activity,reserved,charged) VALUES(?,?,?,?,NULL)").run(space, 'group:stale', 'interactive', 10)
+  } finally {
+    memory.close()
+  }
+  models.push(focusReply([slice('group:g1', 'movie focus')]))
+  await rt.lifecycleTick()
+  expect(seen.some((entry) => entry.includes('being=Frija%20%E9%AB%98%E6%89%8B'))).toBe(true)
+  expect(rt.lifecycleFocus('Frija 高手')!.sessions[0]).toMatchObject({ summary: 'movie focus' })
+  now += 120000
+  models.push(answer('电影会 reply'))
+  await rt.lifecycleTick()
+  const rows = await vi.waitFor(() => {
+    const found = rt.recent('Frija 高手').filter((entry) => entry.session === 'group:g1')
+    expect(found.length).toBe(1)
+    return found
+  })
+  await vi.waitFor(() =>
+    expect(rt.read({ name: 'Frija 高手', session: 'group:g1', id: String(rows[0]!.id) }, 0)?.reply).toMatchObject({
+      type: 'done',
+      output: '电影会 reply',
+    }),
+  )
+  const events = rt.lifecycleStatus('Frija 高手').events
+  expect(events.find((event) => event.type === 'wake.recover')?.data).toMatchObject({ event: 'group:stale' })
+  expect(events.find((event) => event.type === 'markRead')?.data).toMatchObject({ result: 'ok' })
+  expect(events.some((event) => event.type === 'pending.error')).toBe(false)
+})
+
+
+test('wake errors from malformed stale pending are traced per Being and do not abort other work', async () => {
+  const { dir, bridge, group, rt, seed } = setup()
+  await seed()
+  const session = 'group:' + group.id
+  const memory = new DatabaseSync(join(dir, '.friday', 'being', 'memory.sqlite'))
+  try {
+    const space = '["local","self","Rio"]'
+    memory.prepare('UPDATE wallets SET pending=? WHERE space=?').run('bad:stale', space)
+  } finally {
+    memory.close()
+  }
+  bridge.receive(group.id, { senderId: 'bob', text: 'normal bad stale' })
+  await rt.lifecycleTick()
+  expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'wake.error' && (event.data as { urgent?: boolean }).urgent === false)).toBeDefined()
+  bridge.receive(group.id, { senderId: 'bob', text: '@Rio urgent bad stale', mentions: ['Rio'] })
+  await rt.lifecycleTick()
+  expect(rt.lifecycleStatus('Rio').events.find((event) => event.type === 'wake.error' && (event.data as { urgent?: boolean }).urgent === true)).toBeDefined()
+  await rt.groupPoll()
+  expect(rt.lifecycleStatus('Rio').events.filter((event) => event.type === 'wake.error' && (event.data as { urgent?: boolean }).urgent === true).length).toBeGreaterThanOrEqual(2)
+  expect(rt.recent('Rio').filter((entry) => entry.session === session)).toEqual([])
+  expect(bridge.pending()).toHaveLength(1)
 })

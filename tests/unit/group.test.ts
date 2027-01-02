@@ -260,19 +260,32 @@ test('groupBeings resolves * and comma lists', () => {
   expect(groupBeings({ FRIDAY_BEING_GROUP_BRIDGE_BEING: 'Nova' }, identities)).toEqual([{ name: 'Nova' }])
 })
 
-test('httpGroupBridge sends the Being header when configured', async () => {
-  const calls: RequestInit[] = []
+test('httpGroupBridge passes the Being as an encoded query parameter', async () => {
+  const urls: string[] = []
   const bridge = httpGroupBridge({
-    baseURL: 'http://x',
+    baseURL: 'http://x/',
     token: 'secret',
-    being: 'Friday',
-    transport: async (_url, init) => {
-      calls.push(init)
+    being: 'Frija 高手',
+    transport: async (url) => {
+      urls.push(url)
       return { ok: true, json: async () => [] }
     },
   })
   await bridge.pending()
-  expect(calls[0]!.headers).toMatchObject({ 'X-Friday-Being': 'Friday' })
+  await bridge.read('g1', 'm2')
+  expect(urls[0]).toBe('http://x/pending?being=Frija%20%E9%AB%98%E6%89%8B')
+  expect(urls[1]).toBe('http://x/groups/g1/messages?before=m2&being=Frija%20%E9%AB%98%E6%89%8B')
+  const plain = httpGroupBridge({
+    baseURL: 'http://x',
+    token: 'secret',
+    transport: async (url) => {
+      urls.push(url)
+      return { ok: true, json: async () => [] }
+    },
+  })
+  await plain.pending()
+  await plain.read('g1')
+  expect(urls.slice(2)).toEqual(['http://x/pending', 'http://x/groups/g1/messages'])
 })
 
 
