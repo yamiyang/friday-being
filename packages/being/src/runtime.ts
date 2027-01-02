@@ -255,6 +255,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       (entry) => workspace(entry, entry.noBody),
       saved,
       plugins.tools,
+      (name, type, data) => trace(name, type, data),
     )
     function resident({ name, cwd, identity, mode, model, localExec, criticTokens }: Submission) {
       const ceiling = Math.min(Number(env.FRIDAY_BEING_CRITIC_TOKENS ?? 8192), criticTokens ?? 8192)
@@ -698,6 +699,7 @@ export function runtimeFactory(library: typeof openLibrary) {
                 turn: live?.id,
                 session: live?.session,
                 receiving,
+                activity: channels.activity(name),
                 sessions: entries.map((entry) => sessionIdOf(entry.group.id)),
               })
               continue

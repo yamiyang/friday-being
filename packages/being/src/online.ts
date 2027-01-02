@@ -39,6 +39,7 @@ export function online(
   store: (entry: Entry) => Store,
   saved: ReturnType<typeof enrollment>,
   tools: ReturnType<typeof pluginRegistry>['tools'],
+  trace: (name: string, type: string, data: Record<string, unknown>) => void,
 ) {
   const links = new Map<string, Link>()
   let tail: Promise<unknown> = Promise.resolve()
@@ -66,7 +67,14 @@ export function online(
       if (!link) {
         const library = store(entry)
         try {
-          const actor = library.open(entry.identity, entry.model && { ...entry.model }, undefined, transport)
+          const actor = library.open(
+            entry.identity,
+            entry.model && { ...entry.model },
+            undefined,
+            transport,
+            undefined,
+            (type, data) => trace(name, type, data),
+          )
           const options = await host.open(entry.config)
           const connection = await actor.connect({
             ...options,
@@ -129,6 +137,7 @@ export function online(
     available: !!adapter,
     busy: () => [...links.values()].some((link) => link.actor.receiving),
     receiving: (name: string) => links.get(name)?.actor.receiving,
+    activity: (name: string) => links.get(name)?.actor.activity,
     async retire(name: string) {
       const link = links.get(name)
       if (!link) return

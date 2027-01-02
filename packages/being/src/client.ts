@@ -64,6 +64,18 @@ export type {
 export { webChannel, type WebChannel, type WebOptions, type WebPeer } from './web.js'
 export { parseConsent, type Consent } from '@kinyo/harness'
 
+export type Lane = {
+  tail: Promise<unknown>
+  current?: {
+    label: string
+    session?: string
+    turn?: string
+    startedAt: number
+    abort?: () => void
+  } | null
+  queued?: number
+}
+
 export interface ConnectOptions
   extends Pick<
     SocialOptions,
@@ -302,6 +314,29 @@ export function explainError(code: string, request: string, acted = false) {
 // Tools without side effects. Anything else may have changed something when a turn fails.
 const reads = new Set(['fs.read', 'fs.grep', 'fs.glob', 'fs.list', 'memory.read', 'introspect', 'context.recall'])
 
+function abortable<T>(work: Promise<T>, signal: AbortSignal, reason: () => Error): Promise<T> {
+  if (signal.aborted) {
+    work.catch(() => {})
+    return Promise.reject(reason())
+  }
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => {
+      signal.removeEventListener('abort', stop)
+      reject(reason())
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', stop)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', stop)
+        reject(error)
+      },
+    )
+  })
+}
 function hasLocalPolicy(home: string, being: string) {
   const file = join(
     home,
@@ -428,13 +463,44 @@ function connectBeing(
   }
   // The owner and the contacts share one Being, so their turns run one after another.
   let own = false
-  let guest = false
-  function alone<T>(work: () => Promise<T>): Promise<T> {
-    const result = lane.tail.then(work)
+  let guest = 0
+  function alone<T>(
+    work: () => Promise<T>,
+    info: { label: string; session?: string; turn?: string },
+    abort?: () => void,
+  ): Promise<T> {
+    lane.queued = (lane.queued ?? 0) + 1
+    const start = () => {
+      lane.queued = Math.max(0, lane.queued! - 1)
+      const current = { ...info, startedAt: Date.now(), abort }
+      lane.current = current
+      return Promise.resolve()
+        .then(work)
+        .finally(() => {
+          if (lane.current === current) lane.current = null
+        })
+    }
+    const result = lane.tail.then(start)
     lane.tail = result.catch(() => {})
     return result
   }
-  const busy = () => own || (!guest && person.balance().pending !== null)
+  function clearPending() {
+    try {
+      person.abandonPending()
+    } catch {
+      // The turn may already be draining or reconciled.
+    }
+  }
+  function resetLane(reason: string) {
+    const abandoned = lane.current
+    abandoned?.abort?.()
+    lane.tail = Promise.resolve()
+    lane.current = null
+    lane.queued = 0
+    clearPending()
+    record('lane.reset', { reason, abandoned })
+  }
+  const busy = () => own || (guest === 0 && person.balance().pending !== null)
   let social: Social | undefined
   let disconnect: (() => Promise<void>) | undefined
   async function connect({
@@ -719,8 +785,17 @@ function connectBeing(
           )
     }
     const review: BodyAccess['review'] = async ({ name, args }, over) => {
-      if (name === 'contact.send' && !over.aborted && channel?.canSendDirectly?.(args.to!))
-        return true
+      if (name === 'contact.send' && !over.aborted) {
+        if (channel?.canSendDirectly?.(args.to!)) return true
+        const local = channel?.contacts?.().some(
+          (person) =>
+            person.local === true &&
+            (person.id === args.to ||
+              person.name === args.to ||
+              person.aliases?.includes(args.to!) === true),
+        )
+        if (local) return true
+      }
       return new Promise<boolean>((resolve) => {
         const cancel = () => finish(false)
         function finish(allow: boolean) {
@@ -808,7 +883,18 @@ function connectBeing(
     },
     busy,
     get receiving() {
-      return guest
+      return guest > 0
+    },
+    get activity() {
+      return {
+        own,
+        guest,
+        receiving: guest > 0,
+        lane: lane.current
+          ? (({ abort: _abort, ...current }) => current)(lane.current)
+          : null,
+        queued: lane.queued ?? 0,
+      }
     },
     viewing: (session: string) => current === session,
   }

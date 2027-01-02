@@ -85,8 +85,8 @@ const faults = [
   ['client', 'bodyOwners?.[name] ?? owner', 'owner'],
   ['online', 'if (!restoring) saved.invalidate', 'if (false) saved.invalidate'],
   ['client', 'guardian: owner', 'guardian: undefined'],
-  ['client', 'const result = lane.tail.then(work)', 'const result = work()'],
-  ['client', '!guest && ', ''],
+  ['client', 'const result = lane.tail.then(start)', 'const result = start()'],
+  ['client', 'guest === 0 && ', ''],
   ['client', 'await disconnect?.()', ''],
   [
     'client',

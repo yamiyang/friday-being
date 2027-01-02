@@ -273,6 +273,7 @@ export function openBeing(
     preparations.set(window, task)
   }
   const account = ledger(db, store.key, allowance)
+  const abandoned = new Set<string>()
   const evaluator = critic(db, store.key, now, criticOptions)
   let candidate: (Candidate & { window: number }) | undefined
   const life = lifecycle(db, store.key, now, timeZone)
@@ -664,6 +665,11 @@ export function openBeing(
       }
       const finished = now()
       const outdated = stale()
+      if (abandoned.delete(event)) {
+        sessions.setStatus(session, 'stopped')
+        settled = true
+        return { status: 'failed', output: 'ABANDONED', usage: 0 } as const
+      }
       if (outstanding) {
         sessions.setStatus(session, 'stopped')
         settled = true
@@ -778,6 +784,13 @@ export function openBeing(
     reconcile(event: string, used: number) {
       requireIdle()
       account.settle(event, used)
+    },
+    abandonPending() {
+      const pending = account.balance().pending
+      if (!pending) return null
+      account.settle(pending, 0)
+      abandoned.add(pending)
+      return pending
     },
     send: (
       turn: Turn,

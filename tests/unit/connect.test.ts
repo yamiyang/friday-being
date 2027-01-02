@@ -776,3 +776,102 @@ test('an invalid local policy never breaks a local peer turn', async () => {
   })
   expect(seen(transport, 0)).not.toContain('fs_read')
 })
+
+test('A2A timeout releases guest and pending budget even when the provider ignores abort', async () => {
+  const { being, transport, options, hear } = setup({ FRIDAY_BEING_A2A_TIMEOUT_MS: '20' }, true)
+  await being.connect(options)
+  transport.mockImplementationOnce(() => new Promise<Response>(() => {}))
+  expect(await hear('bob', 'hang forever')).toEqual({
+    state: 'TASK_STATE_FAILED',
+    text: 'FAILED: A2A_TIMEOUT',
+  })
+  expect(being.receiving).toBe(false)
+  expect(being.busy()).toBe(false)
+  transport.mockResolvedValueOnce(text('recovered'))
+  expect(await hear('bob', 'after timeout')).toEqual({
+    state: 'TASK_STATE_COMPLETED',
+    text: 'recovered',
+  })
+  expect(being.receiving).toBe(false)
+})
+
+test('a timed-out queued A2A turn resets a stuck lane and later A2A turns recover', async () => {
+  const { being, transport, options, hear } = setup({ FRIDAY_BEING_A2A_TIMEOUT_MS: '25' }, true)
+  await being.connect(options)
+  let release!: (response: Response) => void
+  transport.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        release = resolve
+      }),
+  )
+  const owner = being.send('s', 'owner hangs', () => {}, never)
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1))
+  expect(await hear('bob', 'queued while owner stuck')).toEqual({
+    state: 'TASK_STATE_FAILED',
+    text: 'FAILED: A2A_TIMEOUT',
+  })
+  expect(being.receiving).toBe(false)
+  transport.mockResolvedValueOnce(text('after reset'))
+  expect(await hear('bob', 'after lane reset')).toEqual({
+    state: 'TASK_STATE_COMPLETED',
+    text: 'after reset',
+  })
+  expect(being.receiving).toBe(false)
+  release(text('owner done'))
+  expect(await owner).toMatchObject({ type: 'error' })
+})
+
+test('canceling an A2A request before its queued turn starts releases it without a guest', async () => {
+  const { being, transport, options, port } = setup({}, true)
+  await being.connect(options)
+  let release!: (response: Response) => void
+  transport.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        release = resolve
+      }),
+  )
+  const owner = being.send('s', 'owner hangs', () => {}, never)
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1))
+  const client = createClient(async function* (body) {
+    const reply = await port().receive('bob', body, '1.0')
+    yield reply as string
+  })
+  const { task } = await client.send({
+    message: { messageId: 'm-cancel', role: 'ROLE_USER', parts: [{ text: 'cancel queued' }] },
+    configuration: { returnImmediately: true },
+  })
+  const canceled = await client.cancel(task!.id)
+  expect(canceled.status.state).toBe('TASK_STATE_CANCELED')
+  expect(being.receiving).toBe(false)
+  expect(being.activity.lane).toMatchObject({ label: 'owner', session: 's' })
+  expect(being.activity.guest).toBe(0)
+  expect(being.activity.queued).toBe(0)
+  release(text('owner done'))
+  expect(await owner).toMatchObject({ type: 'done', output: 'owner done' })
+})
+
+
+test('a timed-out A2A turn behind a permanently stuck external lane resets it', async () => {
+  const { being, transport, options, hear } = setup(
+    { FRIDAY_BEING_A2A_TIMEOUT_MS: '20' },
+    true,
+    { tail: new Promise(() => {}) },
+  )
+  await being.connect(options)
+  expect(await hear('bob', 'queued behind stuck lane')).toEqual({
+    state: 'TASK_STATE_FAILED',
+    text: 'FAILED: A2A_TIMEOUT',
+  })
+  expect(being.receiving).toBe(false)
+  expect(being.activity.lane).toBeNull()
+  expect(being.activity.queued).toBe(0)
+  transport.mockResolvedValueOnce(text('recovered after external reset'))
+  expect(await hear('bob', 'after external reset')).toEqual({
+    state: 'TASK_STATE_COMPLETED',
+    text: 'recovered after external reset',
+  })
+})
+
+

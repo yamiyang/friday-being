@@ -1325,7 +1325,23 @@ test('receiving A2A turn marks wake.busy with receiving source', async () => {
     reason: 'receiving',
     receiving: true,
     sessions: ['group:' + group.id],
+    activity: {
+      own: false,
+      guest: 1,
+      receiving: true,
+      lane: { label: 'a2a', turn: expect.stringMatching(/^a2a:/) },
+      queued: 0,
+    },
   })
+  expect(
+    rt
+      .lifecycleStatus('Rio')
+      .events.some(
+        (event) =>
+          event.type === 'a2a.respond' &&
+          (event.data as { event?: string }).event === 'start',
+      ),
+  ).toBe(true)
   await vi.waitFor(() => expect(rt.channels.receiving('Rio')).toBe(false), { interval: 5 })
   expect(rt.recent('Rio').filter((entry) => entry.session === 'group:' + group.id)).toEqual([])
 })
