@@ -75,7 +75,6 @@ test('the owner turn can list, inspect and read unified sessions after reopening
         participants: [
           { kind: 'agent', id: 'Friday', name: 'Friday', principalId: 'owner' },
           { kind: 'agent', id: 'teammate', name: 'Teammate', principalId: 'teammate' },
-          { kind: 'human', id: 'owner', name: 'Owner', principalId: 'owner' },
         ],
         members: [
           { actorId: 'Friday', role: 'participant' },
@@ -140,7 +139,7 @@ test('the owner turn can list, inspect and read unified sessions after reopening
           role: 'participant',
         },
       })
-      expect(data.participants).toHaveLength(3)
+      expect(data.participants).toHaveLength(2)
       expect(data.members).toEqual([
         {
           actorId: 'Friday',
@@ -152,11 +151,7 @@ test('the owner turn can list, inspect and read unified sessions after reopening
           role: 'participant',
           actor: { kind: 'agent', id: 'teammate', name: 'Teammate', principalId: 'teammate' },
         },
-        {
-          actorId: 'owner',
-          role: 'observer',
-          actor: { kind: 'human', id: 'owner', name: 'Owner', principalId: 'owner' },
-        },
+        { actorId: 'owner', role: 'observer' },
       ])
       return { kind: 'text', text: 'Teammate sent a greeting' }
     },
@@ -180,9 +175,9 @@ test('the owner turn can list, inspect and read unified sessions after reopening
   await reopened.send({ ...turn, event: 'foreign' }, foreign.provider)
   foreign.verify()
   const peer = script((input) => {
-    expect(input.tools).not.toContain('session.list')
-    expect(input.tools).not.toContain('session.read')
-    expect(input.tools).not.toContain('session.members')
+    expect(input.tools).toEqual(
+      expect.arrayContaining(['session.list', 'session.read', 'session.members', 'introspect']),
+    )
     expect(input.context ?? '').not.toContain('private owner dialogue')
     return { kind: 'text', text: 'peer reply' }
   })

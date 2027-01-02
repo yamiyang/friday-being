@@ -317,7 +317,6 @@ export function openBeing(
   ): Promise<Outcome> {
     if (signal?.aborted) return { status: 'cancelled', usage: 0 } as const
     if (!['owner', 'team', 'peer'].includes(audience)) throw Error('INVALID_VIEW')
-    const peer = audience === 'peer'
     const grant = access?.grant ?? null
     // The host chose this Body for this turn. A shared team view has no single speaker.
     if (grant && (audience === 'team' || !grant.active())) throw Error('BODY_SCOPE')
@@ -343,6 +342,7 @@ export function openBeing(
     }
     const interactive = activity === 'interactive'
     const ownerTurn = audience === 'owner' && interactive
+    const standardTurn = interactive && (audience === 'owner' || audience === 'peer')
     const cognition =
       interactive && (audience === 'owner' || audience === 'peer') ? mind.psyche(domain) : undefined
     const learn = learnFromOwner === true && ownerTurn
@@ -350,10 +350,10 @@ export function openBeing(
     // Keep the association graph stable even if another turn finishes dreaming.
     const links = dream.edges()
     const recall = memory(store, teamNotes, () => links)
-    const grants = peer ? [] : ['memory.read']
+    const grants = ['memory.read']
     for (const { tools } of access?.tools ?? []) grants.push(...tools.map((tool) => tool.name))
     if (learn) grants.push('memory.remember')
-    if (ownerTurn) grants.push('introspect', ...sessionTools)
+    if (standardTurn) grants.push('introspect', ...sessionTools)
     const scoped =
       interactive && audience === 'peer'
         ? currentSessionProvider(sessions, session, profile.name, () => {
@@ -376,7 +376,6 @@ export function openBeing(
                 const speaker = contact
                   ? [{ id: 'contact', content: JSON.stringify(contact), required: true }]
                   : []
-                if (peer) return speaker
                 visible = recall.directory(view, user, cognition?.strategy)
                 return [
                   ...speaker,
@@ -394,7 +393,7 @@ export function openBeing(
                     id: 'current.session',
                     content: JSON.stringify({
                       session,
-                      note: 'You can only inspect or rename this conversation. Only claim a message was sent when a tool result confirms it.',
+                      note: 'Use session.list/read/members for your own conversations; session.current and session.rename act on this conversation. Only claim a message was sent when a tool result confirms it.',
                     }),
                     required: true,
                   })
@@ -476,7 +475,7 @@ export function openBeing(
                     return 'Saved as a private claim.'
                   },
                 },
-                ...(ownerTurn
+                ...(standardTurn
                   ? [
                       selfObservation(() => {
                         if (stale()) throw Error('STALE_VIEW')
@@ -486,7 +485,7 @@ export function openBeing(
                   : []),
               ],
             },
-            ...(ownerTurn
+            ...(standardTurn
               ? [
                   history.provider(() => {
                     if (stale()) throw Error('STALE_VIEW')

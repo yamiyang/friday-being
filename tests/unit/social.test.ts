@@ -144,7 +144,9 @@ function tool(social: Awaited<ReturnType<typeof open>>['social'], name: string) 
     extra: { session?: string; signal?: AbortSignal } = {},
   ) =>
     JSON.parse(
-      await execute(args, {
+      await execute(
+        name === 'contact.send' && args.title === undefined ? { ...args, title: 'Topic' } : args,
+        {
         scope: {
           tenant: 't',
           workspace: 'w',
@@ -211,7 +213,7 @@ test('two Beings talk through their own tools and each keeps its private memory'
   const [heard] = answering.inputs
   expect(heard!.user).toBe('lunch?')
   expect(heard!.context).toContain('ALICE')
-  expect(heard!.tools).not.toContain('contact.send')
+  expect(heard!.tools).toContain('contact.send')
   const inbox = script(
     () => ({ kind: 'tool', action: { name: 'session.list', args: { cursor: '' } } }),
     (input) => {
@@ -307,7 +309,7 @@ test('an identity is accepted only on the channel that the user chose for it', a
   expect(turns).toHaveLength(1)
 })
 
-test('only the owner may reach other contacts from a channel conversation', async () => {
+test('owner and peer conversations receive the same contact tools', async () => {
   const net = wire()
   const seen: number[] = []
   await open(net, 'me', [person('boss', { owner: true }), person('eve')], {
@@ -318,7 +320,7 @@ test('only the owner may reach other contacts from a channel conversation', asyn
   })
   await net.client('boss', 'me').send(say('a'))
   await net.client('eve', 'me').send(say('b'))
-  expect(seen).toEqual([1, 0])
+  expect(seen).toEqual([1, 1])
 })
 
 test('an instruction from the owner reaches one contact, and the host reviews the rest', async () => {
@@ -1353,7 +1355,6 @@ test('A2A contexts register sessions in the Being index with separate history pe
     expect(being.sessions.list().find((item) => item.id === sessionA)!.participants).toEqual([
       { kind: 'agent', id: 'Bob', name: 'Bob', principalId: 'owner' },
       { kind: 'agent', id: 'alice', name: 'ALICE', principalId: 'alice' },
-      { kind: 'human', id: 'owner', name: 'Owner', principalId: 'owner' },
     ])
   } finally {
     await social.close()
@@ -1377,19 +1378,21 @@ test('contact.send carries the local session title in A2A metadata', async () =>
   const { social } = await open(wire(), 'me', [person('bob')], {
     channels: [channel],
     title: (session) => (session === 's' ? 'Trip' : undefined),
+    sessionTitle: () => 'Reused title',
   })
   const definition = social.tools.tools.find((item) => item.name === 'contact.send')!
   expect(definition.fields).toEqual(['to', 'text', 'title'])
   expect(definition.description).toContain('title')
+  expect(definition.description).toContain('never use the first message text')
   const send = tool(social, 'contact.send')
-  await send({ to: 'bob', text: 'hi' }, { session: 's' })
-  await send({ to: 'bob', text: 'plan the trip' }, { session: 'other' })
+  await send({ to: 'bob', text: 'hi', title: '' }, { session: 's' })
+  await send({ to: 'bob', text: 'plan the trip', title: '' }, { session: 'other' })
   await send({ to: 'bob', text: 'hi', title: 'Explicit title' }, { session: 's' })
   await expect(send({ to: 'bob', text: 'hi', title: ' ' }, { session: 's' })).rejects.toThrow(
     'INVALID_ARGUMENTS',
   )
   expect(requests[0]!.params.message!.metadata).toEqual({ sessionTitle: 'Trip' })
-  expect(requests[1]!.params.message!.metadata).toEqual({ sessionTitle: 'plan the trip' })
+  expect(requests[1]!.params.message!.metadata).toEqual({ sessionTitle: 'Reused title' })
   expect(requests[2]!.params.message!.metadata).toEqual({ sessionTitle: 'Explicit title' })
 })
 
@@ -1408,4 +1411,24 @@ test('an accept failure rejects the inbound task before any turn runs', async ()
   ).toBe('TASK_STATE_REJECTED')
   expect(turns).toEqual([])
   await social.close()
+})
+
+
+test('contact.send refuses a new A2A conversation without a title', async () => {
+  const completed = [
+    {
+      task: {
+        id: 't',
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: 'a', parts: [{ text: 'ok' }] }],
+      },
+    },
+  ]
+  const { channel, requests } = remote(completed)
+  const { social } = await open(wire(), 'me', [person('bob')], { channels: [channel] })
+  const send = tool(social, 'contact.send')
+  await expect(send({ to: 'bob', text: 'first sentence', title: '' })).rejects.toThrow(
+    'INVALID_ARGUMENTS',
+  )
+  expect(requests).toEqual([])
 })

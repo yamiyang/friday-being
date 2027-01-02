@@ -82,7 +82,6 @@ test('human and A2A turns appear in the session index with normalized messages',
   expect(a2a.participants).toEqual([
     beingActor,
     { kind: 'agent', id: 'peer-1', name: 'Peer', principalId: 'peer-1' },
-    ownerActor,
   ])
   expect(a2a.members).toEqual([
     { actorId: 'Friday', role: 'participant' },

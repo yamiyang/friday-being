@@ -132,7 +132,7 @@ test('a contact talks to the same native Being under its own name', async () => 
   transport.mockResolvedValueOnce(text('hi Bob'))
   expect(await hear('bob', 'hello')).toEqual({ state: 'TASK_STATE_COMPLETED', text: 'hi Bob' })
   expect(seen(transport, 0)).toContain('Bob')
-  expect(seen(transport, 0)).not.toMatch(/contact_send|memory_read/)
+  expect(seen(transport, 0)).toMatch(/contact_send|memory_read/)
   expect(being.busy()).toBe(false)
 })
 
@@ -495,23 +495,49 @@ test('A2A message metadata names the session and survives later messages', async
 })
 
 
-test('A2A messages carry the local session title or fall back to the message topic', async () => {
+test('A2A messages reuse the local renamed title or the existing conversation title', async () => {
   const { being, transport, options, calls } = setup({ FRIDAY_BEING_BODY: 'none' })
   await being.connect(options)
   const allow = (event: Event) => {
     if (event.type === 'approval') being.approve('s', event.id, true)
   }
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hello there', title: '' } }))
+    .mockResolvedValueOnce(
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'hello there', title: 'Trip' } }),
+    )
     .mockResolvedValueOnce(text('sent'))
   await being.send('s', 'greet bob', allow, never)
-  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({
-    sessionTitle: 'hello there',
-  })
-  being.sessions.rename('s', 'Trip')
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Trip' })
+  being.sessions.rename('s', 'Renamed')
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'again', title: '' } }))
+    .mockResolvedValueOnce(
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'again', title: '' } }),
+    )
     .mockResolvedValueOnce(text('sent'))
   await being.send('s', 'again', allow, never)
-  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Trip' })
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Renamed' })
+  being.sessions.rename('s', 'Owner')
+  transport
+    .mockResolvedValueOnce(
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'reuse', title: '' } }),
+    )
+    .mockResolvedValueOnce(text('sent'))
+  await being.send('s', 'reuse', allow, never)
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Renamed' })
+})
+
+test('a new A2A conversation without a title is refused', async () => {
+  const { being, transport, options, calls } = setup({ FRIDAY_BEING_BODY: 'none' })
+  await being.connect(options)
+  const allow = (event: Event) => {
+    if (event.type === 'approval') being.approve('s', event.id, true)
+  }
+  transport
+    .mockResolvedValueOnce(
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'first sentence', title: '' } }),
+    )
+    .mockResolvedValueOnce(text('no title'))
+  const reply = await being.send('s', 'greet bob', allow, never)
+  expect(reply).toMatchObject({ type: 'done', output: 'no title' })
+  expect(calls).toEqual([])
 })

@@ -52,7 +52,17 @@ test('a peer meets the named Being without its persona, memories, team notes or 
   expect(result).toMatchObject({ status: 'completed', output: 'hello Bob' })
   const [input] = model.inputs
   expect(JSON.stringify(input)).not.toContain('secret')
-  expect(input!.tools).toEqual(['session.current', 'session.rename'])
+  expect(input!.tools).toEqual(
+    expect.arrayContaining([
+      'memory.read',
+      'introspect',
+      'session.list',
+      'session.read',
+      'session.members',
+      'session.current',
+      'session.rename',
+    ]),
+  )
   expect(input!.system).toContain('Friday')
   expect(input!.context).toContain('Bob')
   expect(input!.reasoningEffort).toBeDefined()
@@ -159,7 +169,9 @@ test('a peer reads and renames only its current session through the bound tools'
   const { person } = setup()
   const model = script(
     (input) => {
-      expect(input.tools).toEqual(['session.current', 'session.rename'])
+      expect(input.tools).toEqual(
+        expect.arrayContaining(['session.current', 'session.rename', 'session.list']),
+      )
       return { kind: 'tool', action: { name: 'session.current', args: {} } }
     },
     (input) => {

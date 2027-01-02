@@ -425,6 +425,8 @@ function connectBeing(
           if (title) person.sessions.rename(session, title)
           return session
         },
+        sessionTitle: (contact, contextId) =>
+          person.sessions.get(person.sessions.a2a(contact.id, contextId, contact.access))?.title,
         sent: (contact, contextId, title, text) => {
           const session = person.sessions.a2a(contact.id, contextId, contact.access)
           const meta = conversationMeta(person.profile().name, contact)

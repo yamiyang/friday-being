@@ -110,7 +110,7 @@ export function conversationMeta(
     return {
       kind: 'a2a',
       title: contact.name,
-      participants: [being, actor, owner],
+      participants: [being, actor],
       members: [
         { actorId: being.id, role: 'participant' },
         { actorId: actor.id, role: 'participant' },
