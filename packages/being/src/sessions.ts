@@ -72,11 +72,14 @@ export function sessionHistory(db: DatabaseSync, space: string, now: () => numbe
       session: summary.id,
       self: { ...self, role },
       participants: summary.participants,
-      members: summary.members.map((member) => ({
-        actorId: member.actorId,
-        role: member.role,
-        actor: byId.get(member.actorId)!,
-      })),
+      members: summary.members.map((member) => {
+        const actor = byId.get(member.actorId)
+        return {
+          actorId: member.actorId,
+          role: member.role,
+          ...(actor ? { actor } : {}),
+        }
+      }),
     }
   }
   return {

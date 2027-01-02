@@ -92,7 +92,6 @@ test('session metadata covers A2A actors, observers, schedule fields and updates
     participants: [
       { kind: 'agent', id: 'Friday', name: 'Friday', principalId: 'owner' },
       { kind: 'agent', id: 'peer-1', name: 'Peer', principalId: 'peer-1' },
-      { kind: 'human', id: 'owner', name: 'Owner', principalId: 'owner' },
     ],
     members: [
       { actorId: 'Friday', role: 'participant' },

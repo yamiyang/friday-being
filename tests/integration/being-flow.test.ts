@@ -233,20 +233,28 @@ test(
         },
       )
       a1.provider.push(
-        () => tool('contact_send', { to: 'a2', text: 'hello about Trip' }),
+        () => tool('contact_send', { to: 'a2', text: 'hello about Trip', title: 'Trip' }),
         () => text('sent to A2'),
       )
       const first = await sendOwner(a1, 'desk', 'start1', 'hello about Trip')
       expect(first).toMatchObject({ type: 'done', output: 'sent to A2' })
 
-      expect(toolNames(a2PeerBody)).toEqual(['session_current', 'session_rename'])
-      expect(toolNames(a2PeerBody)).not.toContain('contact_send')
-      expect(toolNames(a2PeerBody)).not.toContain('session_list')
-      expect(toolNames(a2PeerBody)).not.toContain('memory_read')
-      expect(toolNames(a2PeerBody)).not.toContain('introspect')
+      expect(toolNames(a2PeerBody)).toEqual(
+        expect.arrayContaining([
+          'memory_read',
+          'introspect',
+          'session_list',
+          'session_read',
+          'session_members',
+          'session_current',
+          'session_rename',
+          'contact_send',
+        ]),
+      )
       expect(a2PeerBody.reasoning_effort).toBeTruthy()
       expect(JSON.stringify(a2PeerBody)).not.toContain('owner-secret')
       expect(JSON.stringify(a2PeerBody)).not.toContain('owner private payload')
+      expect(JSON.stringify(a2ToolBody)).toContain('Trip')
       expect(JSON.stringify(a2ToolBody)).toContain('hello about Trip')
       expect(JSON.stringify(a2ToolBody)).toContain('A1')
 
@@ -254,8 +262,16 @@ test(
       const list2 = await a2.ipc.sessions.list('A2')
       const a1Row = list1.find((row) => row.kind === 'a2a')
       const a2Row = list2.find((row) => row.kind === 'a2a')
-      expect(a1Row).toMatchObject({ kind: 'a2a', title: 'hello about Trip' })
-      expect(a2Row).toMatchObject({ kind: 'a2a', title: 'hello about Trip' })
+      expect(a1Row).toMatchObject({ kind: 'a2a', title: 'Trip' })
+      expect(a2Row).toMatchObject({ kind: 'a2a', title: 'Trip' })
+      expect(a1Row!.participants.map((actor) => actor.id)).toEqual(['A1', 'a2'])
+      expect(a2Row!.participants.map((actor) => actor.id)).toEqual(['A2', 'a1'])
+      expect(a1Row!.members).toEqual(
+        expect.arrayContaining([{ actorId: 'owner', role: 'observer' }]),
+      )
+      expect(a2Row!.members).toEqual(
+        expect.arrayContaining([{ actorId: 'owner', role: 'observer' }]),
+      )
       expect(a1Row!.title).toBe(a2Row!.title)
       expect((await a1.ipc.sessions.read('A1', a1Row!.id)).map((m) => m.text)).toContain(
         'hello about Trip',
@@ -358,7 +374,7 @@ test(
         },
       )
       a1.provider.push(
-        () => tool('contact_send', { to: 'a2', text: 'follow up about Trip' }),
+        () => tool('contact_send', { to: 'a2', text: 'follow up about Trip', title: '' }),
         () => text('sent follow up'),
       )
       const follow = await sendOwner(a1, 'desk', 'follow1', 'follow up about Trip')

@@ -38,21 +38,22 @@ Being 不再维护版本号或 dirty 标记。待办直接作为带优先级的�
 
 - **异步入站**：`SendMessage` 校验联系人、额度、文本与标题后，立即记录入站用户消息（由 `accept` 回调写入会话索引，`to` 为本地 Being），构建 turn 并以 `recordUser=false` 入队，返回 `{ task: WORKING, detached: true }` 的 A2A 任务；后台处理完成后通过 `tasks.publish` 发布 artifact 与 `TASK_STATE_COMPLETED`（失败/取消/拒绝分别发布 `FAILED/CANCELED/REJECTED`）。长思考不占用 `SendMessage` 响应，不触发模型超时。
 - **客户端兼容**：`contact.send` 通过 A2A `stream` 监听任务，首事件为 `SUBMITTED` 时继续等待到 `WORKING` 或终态，再返回任务；需要等待结果时用 `stream`/`tasks.get`（`contact.check`）。未实现 push notification，`taskPushNotificationConfig` 返回不支持。重投同一 `messageId` 复用已有 task；任务运行中重复的 `SendMessage` 不重复执行。
-- **标题同步**：`contact.send` 的 A2A `fields` 只有 `to` 和 `text`（Harness 工具字段全部必填，不能加可选 `title`）。标题取显式参数（仅手动调用工具时可用）→ 本地 `title(session)` 回调（默认标题 `Owner` 视为未命名）→ 消息文本主题（压缩空白、截断 80 字符）。标题始终写入 `message.metadata.sessionTitle`。对端在 `session` 回调中用 `title ?? fallback` 建会话，并在有标题时 `rename`；旧客户端不带 `sessionTitle` 时按消息主题命名。会话标题还会通过 `contact.send` 返回或手动调用 `session.rename` 更新。
+- **标题同步**：`contact.send` 的 A2A `fields` 为 `to/text/title`，description 明确发起新 A2A 会话必须根据主题填写 `title`（1–80 字符），禁止用第一句消息正文当标题。Harness kernel 当前要求工具字段全部出现且为字符串，因此 schema 中 `title` 是必填字段；调用方可用空字符串表示“省略标题”。新会话没有显式 `title` 时依次复用本地改名后的会话标题、已有 A2A 会话标题；都没有则返回 `INVALID_ARGUMENTS`，不再用消息正文兜底。标题始终写入 `message.metadata.sessionTitle`。对端在 `session` 回调中用 `title ?? fallback` 建会话，并在有标题时 `rename`；旧客户端不带 `sessionTitle` 时（仅入站旧协议）按消息主题命名。会话标题还会通过 `contact.send` 返回或手动调用 `session.rename` 更新。
 - **出站本地索引**：`contact.send` 发送前调用 `sent` 回调，在本地 `sessions_v1` 创建/更新对端 A2A 会话（与入站相同的会话映射和标题），并把出站文本记录为 Being 的 assistant 消息（`to` 为对端 actor）。远端回复 artifact 通过 `contact.send` 结果返回给模型，不自动追加到本地 A2A 会话 transcript；这是当前限制，若需要完整双向 transcript 应在后续把回复写回同一 session。`contact.check` 只返回远端任务状态/结果，同样不追加本地消息。
 - **会话隔离**：A2A 会话 key 为 `digest('a2a', principal, contextId, ...(access ? [access] : []))`，不同 contextId/access 建立不同会话；本地发送 contextId 为 `digest('a2a', self, to, session)`。两端 session id 各自按本地 principal 计算，不保证数值相同；标题通过 metadata 同步一致。
 
 ## 5. Peer/Group 认知与工具边界
 
-- 认知上下文：owner 与 peer 的 interactive turn 使用 `mind.psyche(domain)`，带 `reasoningEffort`、记忆召回策略、生活/心理记录与疲劳触发 dream；team 与 maintenance 保持原行为。peer 不获得 persona、owner 私有记忆、team notes、introspect、`session.list/read/members`、`memory.remember` 或 owner 专属工具。
-- 当前会话受限工具：peer/group interactive turn 只获得绑定到 `turn.session` 的 `session.current` 与 `session.rename`（`being.currentSession` provider）。`session.current` 返回当前会话摘要、自身成员角色、最近 20 条消息（含 `to`）与发给本 Being 的 owner 插话；不能传 session 参数，无法枚举或读取其他会话。`session.rename` 仅允许该会话的 `participant` 修改 1–80 字符标题；observer 抛 `TOOL_FAILED`。`check` 回调在每次执行前检测视图过期（策略变化返回 `STALE_VIEW`）。
-- 不伪造回复：peer 上下文注入当前会话范围说明，明确只能使用当前会话工具，且只有工具结果确认后才能声称已发送消息；peer 工具列表不含 `contact.send`。模型返回文本不会被当作对外发送。测试验证 peer 工具列表、无私有信息、读取当前会话/owner 插话、无法枚举其他会话与无出站副作用。
-- 群组预留：当前 `kind: 'group'` 会话与 `audience: 'team'` 沿用旧行为；群 @ 唤醒和群轮询将按第 2 节优先级接入 Harness 队列，peer/group 工具仍限制在当前会话。
+- 认知上下文：owner 与 peer 的 interactive turn 使用 `mind.psyche(domain)`，带 `reasoningEffort`、记忆召回策略、生活/心理记录与疲劳触发 dream；team 与 maintenance 保持原行为。
+- 工具对等：peer interactive 不再裁剪 grants/tools，与 owner 正常 interactive 会话使用同一套工具：`memory.read`、`introspect`、`session.list/session.read/session.members`、`history.provider`、`selfObservation`、Body 工具和 contact 工具（contact.list/send/check），并额外保留绑定当前会话的 `session.current/session.rename`（`being.currentSession` provider）。`session.current` 返回当前会话摘要、自身成员角色、最近 20 条消息（含 `to`）与发给本 Being 的 owner 插话；`session.rename` 仅允许该会话的 `participant` 修改 1–80 字符标题；observer 抛 `TOOL_FAILED`。`check` 回调在每次执行前检测视图过期（策略变化返回 `STALE_VIEW`）。
+- 隐私视图：peer 的 memory 视图仍为空目录（不暴露 owner 私有记忆、team notes、persona）；工具列表与 owner 一致，但 `memory.read` 对 peer 没有可读条目（`UNAVAILABLE`）。模型返回文本不会被当作对外发送，只有工具结果确认后才算已发送。
+- A2A 会话参与者：`conversationMeta` 的 `participants` 只放 Being 与对端 actor；owner 只出现在 `members` 中且角色为 `observer`，避免 Chat 把 A2A 子会话挂到 Owner 行重复展示。`session.members` 对不在 participants 中的 observer 只返回 actorId/role。
+- 群组：群聊插件与 Chat GroupBridge 对齐，见后续群聊设计；当前 `kind: 'group'` 会话与 `audience: 'team'` 沿用旧行为。
 
 ## 6. 副模型与测试
 
 - 副模型配置在 `model.json` 的 `auxiliary` 字段（`{ baseURL?, model, apiKey? }`，`model` 必填，`baseURL/apiKey` 缺省回退主模型）；`saveModelProfile/readModelProfile` 保留该字段，`mainModel` 剥离后再传给主 provider，`auxiliaryModel` 无配置时回退主模型。critic/reviewer 优先 `FRIDAY_BEING_CRITIC_MODEL`，否则使用 auxiliary；后续情绪/潜意识摘要复用同一端点。
 - 测试分层：
   - 单元测试：`tests/unit/*`，100% 行/分支/函数/语句覆盖，含当前会话工具、旧表迁移、owner 插话路由/排队/取消、peer 认知与工具、副模型、social Harness 队列、runtime IPC。
-  - 集成测试：`tests/integration/being-flow.test.ts`，真实 SQLite + 两个 runtime + 真实 A2A 通道 + fake model provider，覆盖：A2A 标题同步、peer 工具与信息隔离、owner 插话只唤醒目标会话并快速返回、pending 清零、回复 owner 不触发对端、A1→A2 正常触发 A2、长思考异步返回/排队/失败保留消息/旧客户端无标题。
+  - 集成测试：`tests/integration/being-flow.test.ts`，真实 SQLite + 两个 runtime + 真实 A2A 通道 + fake model provider，覆盖：A2A 标题同步与复用、peer 工具对等、A2A participants 不含 owner、owner 插话只唤醒目标会话并快速返回、pending 清零、回复 owner 不触发对端、A1→A2 正常触发 A2、长思考异步返回/排队/失败保留消息/旧客户端无标题。
   - 运行：`pnpm test`（build/typecheck/unit+integration/checks）、`pnpm mutate`、`pnpm controls`、`pnpm pack:npm`、`pnpm test:release`。

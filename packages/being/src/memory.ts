@@ -28,6 +28,7 @@ export function memory(store: Store, notes: readonly Note[] = [], dreams: () => 
   const catalog = digest([...rules.values()])
   function project(view: View, query: string, strategy: Strategy) {
     const { audience, session } = view
+    if (audience === 'peer') return []
     if (audience !== 'owner' && audience !== 'team') throw Error('INVALID_VIEW')
     const personal = audience === 'owner'
     const profile = store.profile()
