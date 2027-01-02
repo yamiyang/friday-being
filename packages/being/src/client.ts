@@ -195,6 +195,7 @@ export function openLibrary(
       mode?: string,
       transport?: CompatibleOptions['transport'],
       groupTransport?: CompatibleOptions['transport'],
+      trace?: (type: string, data: Record<string, unknown>) => void,
     ) => {
       if (config) validateProvider(config)
       const defaults = () => {
@@ -214,6 +215,7 @@ export function openLibrary(
         sharedLane,
         () => accounts().provider(identity.name, transport ?? config?.transport),
         groupTransport ?? transport,
+        trace,
       )
     },
     close: () => {
@@ -292,6 +294,7 @@ function connectBeing(
   lane = { tail: Promise.resolve() as Promise<unknown> },
   plan?: () => ModelProvider | undefined,
   groupWire?: CompatibleOptions['transport'],
+  trace?: (type: string, data: Record<string, unknown>) => void,
 ) {
   const domain = env.FRIDAY_BEING_DOMAIN ?? 'general'
   const configuration = () => defaults()
@@ -326,6 +329,7 @@ function connectBeing(
       { id: identity.name, name: identity.name },
       groupTransport,
       person.sessions,
+      trace,
     )
     if (groupTools) pluginTools.push(groupTools)
   }

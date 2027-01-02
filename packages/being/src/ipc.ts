@@ -30,6 +30,8 @@ type Control =
   | { op: 'sessions.stop'; name: string; session: string }
   | { op: 'sessions.interject'; name: string; session: string; text: string; to?: string }
   | { op: 'sessions.rename'; name: string; session: string; title: string }
+  | { op: 'lifecycle.status'; name?: string }
+  | { op: 'lifecycle.focus'; name: string }
 type Response<T extends Control> = T extends { op: 'mailbox' }
   ? Awaited<ReturnType<Runtime['channels']['mailbox']>>
   : T extends ChannelSync
@@ -52,7 +54,11 @@ type Response<T extends Control> = T extends { op: 'mailbox' }
                     ? ReturnType<Runtime['sessions']['interject']>
                     : T extends { op: 'sessions.rename' }
                       ? ReturnType<Runtime['sessions']['rename']>
-                      : boolean
+                      : T extends { op: 'lifecycle.status' }
+                        ? ReturnType<Runtime['lifecycleStatus']>
+                        : T extends { op: 'lifecycle.focus' }
+                          ? ReturnType<Runtime['lifecycleFocus']>
+                          : boolean
 const protocol = 'being/1'
 const MAX_FRAME = 2 ** 24
 function path(home: string) {
@@ -106,6 +112,10 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
       return rt.sessions.interject(c.name, c.session, c.text, c.to)
     case 'sessions.rename':
       return rt.sessions.rename(c.name, c.session, c.title)
+    case 'lifecycle.status':
+      return rt.lifecycleStatus(c.name)
+    case 'lifecycle.focus':
+      return rt.lifecycleFocus(c.name)
     default:
       throw Error('BAD_REQUEST')
   }
@@ -227,6 +237,10 @@ export function runtimeClient(home: string) {
   return {
     call,
     follow,
+    lifecycle: {
+      status: (name?: string) => call({ op: 'lifecycle.status', ...(name ? { name } : {}) }),
+      focus: (name: string) => call({ op: 'lifecycle.focus', name }),
+    },
     sessions: {
       list: (name: string) => call({ op: 'sessions.list', name }),
       read: (name: string, session: string) => call({ op: 'sessions.read', name, session }),

@@ -20,8 +20,15 @@ import { digest, text } from './store.js'
 import { images } from './images.js'
 import type { Identity, Provider, Event, Reply, openLibrary } from './client.js'
 import type { SessionSummary } from './conversations.js'
-import { groupPlugin, httpGroupBridge, type GroupTransport } from './group.js'
-import { createWake, openFocus } from './focus.js'
+import {
+  groupBeings,
+  groupPlugin,
+  httpGroupBridge,
+  type GroupBridge,
+  type GroupPending,
+  type GroupTransport,
+} from './group.js'
+import { createWake, openFocus, type PendingItem } from './focus.js'
 import { auxiliaryModel, modelConfig } from './model.js'
 
 export interface TurnKey {
@@ -154,20 +161,40 @@ export function runtimeFactory(library: typeof openLibrary) {
     transport: NonNullable<Provider['transport']>,
     extensions?: ChannelAdapter | readonly BeingPlugin[],
     vault?: Vault,
+    options: { now?: () => number } = {},
   ) {
+    const clock = options.now ?? Date.now
     const plugins = pluginRegistry(extensions)
     const db = journal(home)
+    const lifecyclePath = join(privateRoot(home), 'lifecycle.sqlite')
+    const lifecycleDb = new DatabaseSync(lifecyclePath)
+    chmodSync(lifecyclePath, 0o600)
+    lifecycleDb.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;')
+    lifecycleDb.exec(`CREATE TABLE IF NOT EXISTS focus_v1(
+      space TEXT PRIMARY KEY, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL, payload TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS lifecycle_events_v1(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, being TEXT NOT NULL,
+        session TEXT, turn TEXT, type TEXT NOT NULL, data TEXT NOT NULL) STRICT;`)
+    function trace(
+      being: string,
+      type: string,
+      data: Record<string, unknown> = {},
+      session?: string,
+      turn?: string,
+    ) {
+      lifecycleDb
+        .prepare('INSERT INTO lifecycle_events_v1(at,being,session,turn,type,data) VALUES(?,?,?,?,?,?)')
+        .run(clock(), being, session ?? null, turn ?? null, type, JSON.stringify(data))
+      lifecycleDb
+        .prepare('DELETE FROM lifecycle_events_v1 WHERE id <= (SELECT max(id) FROM lifecycle_events_v1) - 5000')
+        .run()
+    }
     const groupUrl = env.FRIDAY_BEING_GROUP_BRIDGE_URL
     const groupToken = env.FRIDAY_BEING_GROUP_BRIDGE_TOKEN
-    const groupBeing = env.FRIDAY_BEING_GROUP_BRIDGE_BEING
-    const groupBridge = (() => {
-      if (!groupUrl || !groupToken) return undefined
-      const groupTransport: GroupTransport = async (url, init) => {
-        const response = await transport(url, init)
-        return { ok: response.ok, json: () => response.json() }
-      }
-      return httpGroupBridge({ baseURL: groupUrl, token: groupToken, transport: groupTransport })
-    })()
+    const groupBridges = new Map<string, GroupBridge>()
+    const sessionIdOf = (group: string) => 'group:' + group
+    const discovered = new Map<string, GroupPending[]>()
     // Async reviews can outlive their turn. Attribute requests to the originating
     // turn even if a new submission has since occupied this individual's lane.
     const origin = new AsyncLocalStorage<string>()
@@ -246,7 +273,14 @@ export function runtimeFactory(library: typeof openLibrary) {
       if (old?.binding === binding) return old.actor
       const store = workspace({ identity, cwd, localExec, criticTokens })
       try {
-        const actor = store.open(identity, model && { ...model, transport: request }, mode, request, transport)
+        const actor = store.open(
+          identity,
+          model && { ...model, transport: request },
+          mode,
+          request,
+          transport,
+          (type, data) => trace(identity.name, type, data),
+        )
         if (old) retire(old)
         residents.set(name, { store, actor, binding })
         return actor
@@ -288,9 +322,27 @@ export function runtimeFactory(library: typeof openLibrary) {
     const last = new Map<string, Submission>()
     const waiting = new Map<string, Set<string>>()
     const wakers = new Map<string, ReturnType<typeof setTimeout>>()
+    function groupBridgeFor(name: string) {
+      const existing = groupBridges.get(name)
+      if (existing) return existing
+      const groupTransport: GroupTransport = async (url, init) => {
+        const response = await transport(url, init)
+        return { ok: response.ok, json: () => response.json() }
+      }
+      const bridge = httpGroupBridge({
+        baseURL: groupUrl!,
+        token: groupToken!,
+        transport: groupTransport,
+        being: name,
+      })
+      groupBridges.set(name, bridge)
+      return bridge
+    }
     const lifecycleFocus = new Map<string, ReturnType<typeof openFocus>>()
     const lifecycleQueues = new Map<string, ReturnType<typeof createTurnQueue>>()
+    const waking = new Set<string>()
     let lifecycleRunning: Promise<void> | undefined
+    let pollRunning: Promise<void> | undefined
     let closing = false
     function trigger(name: string, session: string): boolean {
       const prior = last.get(name)
@@ -469,7 +521,7 @@ export function runtimeFactory(library: typeof openLibrary) {
     function focusStore(name: string) {
       const existing = lifecycleFocus.get(name)
       if (existing) return existing
-      const created = openFocus(db, 'lifecycle:' + name, Date.now)
+      const created = openFocus(lifecycleDb, 'lifecycle:' + name, clock)
       lifecycleFocus.set(name, created)
       return created
     }
@@ -495,78 +547,181 @@ export function runtimeFactory(library: typeof openLibrary) {
       if (!config) return
       return openAICompatible({ ...auxiliaryModel(config), transport })
     }
+    async function wakeBeing(identity: Identity, items: PendingItem[]) {
+      const name = identity.name
+      if (waking.has(name)) return
+      waking.add(name)
+      try {
+        await wakeBeingOnce(identity, items)
+      } finally {
+        waking.delete(name)
+      }
+    }
+    async function wakeBeingOnce(identity: Identity, items: PendingItem[]) {
+      const name = identity.name
+      const bridge = groupBridgeFor(name)!
+      const context = lifecycleContext(name, identity)
+      const queue = lifecycleQueues.get(name) ?? createTurnQueue({ concurrency: 1 })
+      lifecycleQueues.set(name, queue)
+      const onEvent = (type: string, data: Record<string, unknown>) =>
+        trace(name, type, data, typeof data.session === 'string' ? data.session : undefined)
+      const wake = createWake({
+        name,
+        pending: () => items,
+        focus: focusStore(name),
+        provider: lifecycleProvider(name),
+        memory: context.memory,
+        psyche: () => context.psyche,
+        queue,
+        now: clock,
+        schedule: true,
+        onEvent,
+        ...(env.FRIDAY_BEING_FOCUS_TIMEOUT_MS === undefined
+          ? {}
+          : { timeoutMs: Number(env.FRIDAY_BEING_FOCUS_TIMEOUT_MS) }),
+        run: async (item, wakeFocus) => {
+          const groupId = item.session.slice(6)
+          const prior = last.get(name)
+          const input: Submission = {
+            name,
+            session: item.session,
+            id: 'group:' + randomUUID(),
+            identity,
+            message: `New group messages in session ${item.session} (group id = ${groupId}). Call group.read, group.members or group.send with group="${groupId}" (the bare group id, not the session id). Decide whether to reply; only group.send broadcasts a message to the group. Only claim a message was sent when a tool result confirms it.`,
+            focus: JSON.stringify(wakeFocus),
+            cwd: prior?.cwd ?? home,
+            model: prior?.model,
+            localExec: prior?.localExec,
+            criticTokens: prior?.criticTokens,
+            mode: prior?.mode,
+          }
+          trace(name, 'turn.start', { session: item.session }, item.session, input.id)
+          await submit(input, false)
+          const reply = read({ name, session: item.session, id: input.id }, 0)?.reply
+          trace(
+            name,
+            'turn.end',
+            {
+              session: item.session,
+              type: reply?.type,
+              code: reply?.type === 'error' ? reply.code : undefined,
+            },
+            item.session,
+            input.id,
+          )
+          if (reply?.type === 'done') {
+            try {
+              await bridge.read(groupId)
+              trace(name, 'markRead', { session: item.session, group: groupId, result: 'ok' }, item.session, input.id)
+            } catch (error) {
+              trace(
+                name,
+                'markRead',
+                { session: item.session, group: groupId, result: 'error', error: String(error) },
+                item.session,
+                input.id,
+              )
+              throw error
+            }
+          } else {
+            trace(name, 'wake.retry', { session: item.session, type: reply?.type }, item.session, input.id)
+            throw Error('GROUP_WAKE_FAILED')
+          }
+        },
+      })
+      await wake.wake()
+    }
     async function runLifecycle() {
-      if (!groupBridge || closing) return
+      if (!groupUrl || !groupToken || closing) return
       const store = library(home, env)
       try {
-        const identities = store.list()
-        const name = groupBeing ?? identities[0]?.name
-        if (!name) return
-        const identity = identities.find((item) => item.name === name)
-        if (!identity) return
-        if (active.has(name) || channels.receiving(name)) return
-        const plugin = groupPlugin(groupBridge, {
-          being: { id: name, name },
-          sessions: store.sessions(name),
-        })
-        const items = await plugin.pending()
-        if (!items.length) return
-        const context = lifecycleContext(name, identity)
-        const queue = lifecycleQueues.get(name) ?? createTurnQueue({ concurrency: 1 })
-        lifecycleQueues.set(name, queue)
-        const wake = createWake({
-          name,
-          pending: () => items,
-          focus: focusStore(name),
-          provider: lifecycleProvider(name),
-          memory: context.memory,
-          psyche: () => context.psyche,
-          queue,
-          now: Date.now,
-          ...(env.FRIDAY_BEING_FOCUS_TIMEOUT_MS === undefined
-            ? {}
-            : { timeoutMs: Number(env.FRIDAY_BEING_FOCUS_TIMEOUT_MS) }),
-          run: async (item, wakeFocus) => {
-            const groupId = item.session.slice(6)
-            const prior = last.get(name)
-            const input: Submission = {
-              name,
-              session: item.session,
-              id: 'group:' + randomUUID(),
-              identity,
-              message: `New group messages in session ${item.session} (group id = ${groupId}). Call group.read, group.members or group.send with group="${groupId}" (the bare group id, not the session id). Decide whether to reply; only group.send broadcasts a message to the group. Only claim a message was sent when a tool result confirms it.`,
-              focus: JSON.stringify(wakeFocus),
-              cwd: prior?.cwd ?? home,
-              model: prior?.model,
-              localExec: prior?.localExec,
-              criticTokens: prior?.criticTokens,
-              mode: prior?.mode,
-            }
-            await submit(input, false)
-            const reply = read({ name, session: item.session, id: input.id }, 0)?.reply
-            if (reply?.type === 'done') await groupBridge.read(groupId)
-            else throw Error('GROUP_WAKE_FAILED')
-          },
-        })
-        await wake.wake()
+        const identities = groupBeings(env, store.list())
+        const plans: { identity: Identity; items: PendingItem[] }[] = []
+        for (const identity of identities) {
+          const name = identity.name
+          const bridge = groupBridgeFor(name)!
+          const queued = discovered.get(name)
+          const entries = queued ?? (await bridge.pending())
+          if (active.has(name) || channels.receiving(name)) {
+            trace(name, 'wake.busy', { reason: 'active', sessions: entries.map((entry) => sessionIdOf(entry.group.id)) })
+            continue
+          }
+          if (queued) discovered.delete(name)
+          const plugin = groupPlugin(bridge, {
+            being: { id: name, name },
+            sessions: store.sessions(name),
+          })
+          const items = plugin.syncPending(entries)
+          if (items.length) plans.push({ identity, items })
+        }
+        const urgent = (item: PendingItem) => item.urgent === true || item.priority === 'urgent'
+        for (const plan of plans) {
+          const items = plan.items.filter(urgent)
+          if (items.length) await wakeBeing(plan.identity, items)
+        }
+        for (const plan of plans) {
+          const items = plan.items.filter((item) => !urgent(item))
+          if (items.length) await wakeBeing(plan.identity, items)
+        }
       } finally {
         store.close()
       }
     }
     function lifecycleTick() {
       if (lifecycleRunning) return lifecycleRunning
-      lifecycleRunning = runLifecycle().finally(() => {
-        lifecycleRunning = undefined
-      })
+      lifecycleRunning = runLifecycle()
+        .catch(() => {})
+        .finally(() => {
+          lifecycleRunning = undefined
+        })
       return lifecycleRunning
     }
+    async function runGroupPoll() {
+      if (!groupUrl || !groupToken || closing) return
+      const store = library(home, env)
+      try {
+        const identities = groupBeings(env, store.list())
+        for (const identity of identities) {
+          const name = identity.name
+          const bridge = groupBridgeFor(name)!
+          const entries = await bridge.pending()
+          const normalEntries = entries.filter((entry) => !entry.mentionsSelf)
+          if (normalEntries.length) discovered.set(name, normalEntries)
+          else discovered.delete(name)
+          const urgentEntries = entries.filter((entry) => entry.mentionsSelf)
+          if (!urgentEntries.length) continue
+          if (active.has(name) || channels.receiving(name)) {
+            trace(name, 'wake.busy', { reason: 'active', sessions: urgentEntries.map((entry) => sessionIdOf(entry.group.id)) })
+            continue
+          }
+          const plugin = groupPlugin(bridge, {
+            being: { id: name, name },
+            sessions: store.sessions(name),
+          })
+          await wakeBeing(identity, plugin.syncPending(urgentEntries))
+        }
+      } finally {
+        store.close()
+      }
+    }
+    function groupPoll() {
+      if (pollRunning) return pollRunning
+      pollRunning = runGroupPoll()
+        .catch(() => {})
+        .finally(() => {
+          pollRunning = undefined
+        })
+      return pollRunning
+    }
+    const pollTimer = setInterval(() => {
+      void groupPoll()
+    }, Number(env.FRIDAY_BEING_GROUP_POLL_MS ?? 1000))
     const lifecycleTimer = setInterval(() => {
-      void lifecycleTick().catch(Boolean)
-    }, Number(env.FRIDAY_BEING_LIFECYCLE_INTERVAL_MS ?? 2000))
-    void lifecycleTick().catch(Boolean)
+      void lifecycleTick()
+    }, Number(env.FRIDAY_BEING_LIFECYCLE_INTERVAL_MS ?? 1000))
     return {
       channels,
-      groupPoll: lifecycleTick,
+      groupPoll,
       lifecycleTick,
       busy: () => active.size > 0 || channels.busy(),
       submit,
@@ -642,6 +797,41 @@ export function runtimeFactory(library: typeof openLibrary) {
         cache.clear()
         db.prepare('DELETE FROM turns_v1 WHERE name=? AND session=?').run(name, session)
       },
+      lifecycleStatus(name?: string) {
+        const rows = lifecycleDb
+          .prepare(
+            name
+              ? 'SELECT id,at,being,session,turn,type,data FROM lifecycle_events_v1 WHERE being=? ORDER BY id DESC LIMIT 100'
+              : 'SELECT id,at,being,session,turn,type,data FROM lifecycle_events_v1 ORDER BY id DESC LIMIT 100',
+          )
+          .all(...(name ? [name] : [])) as Record<string, unknown>[]
+        const spaces = lifecycleDb
+          .prepare('SELECT space FROM focus_v1')
+          .all() as { space: string }[]
+        const focus = spaces
+          .map((row) => row.space)
+          .filter((space) => !name || space === 'lifecycle:' + name)
+          .map((space) => ({
+            being: space.slice('lifecycle:'.length),
+            focus: openFocus(lifecycleDb, space, clock).read() ?? null,
+          }))
+        return {
+          now: clock(),
+          focus,
+          events: rows.reverse().map((row) => ({
+            id: row.id,
+            at: row.at,
+            being: row.being,
+            session: row.session ?? undefined,
+            turn: row.turn ?? undefined,
+            type: row.type,
+            data: JSON.parse(String(row.data)) as Record<string, unknown>,
+          })),
+        }
+      },
+      lifecycleFocus(name: string) {
+        return openFocus(lifecycleDb, 'lifecycle:' + name, clock).read() ?? null
+      },
       tick() {
         const store = library(home, env)
         try {
@@ -654,12 +844,15 @@ export function runtimeFactory(library: typeof openLibrary) {
       },
       async close() {
         closing = true
+        clearInterval(pollTimer)
         clearInterval(lifecycleTimer)
         for (const timer of wakers.values()) clearTimeout(timer)
         wakers.clear()
         for (const entry of active.values()) entry.stop.abort()
         await Promise.all([...active.values()].map((entry) => entry.done))
         await lifecycleRunning
+        await pollRunning
+        lifecycleDb.close()
         await channels.close()
         for (const current of residents.values()) retire(current)
         await Promise.all(retirements)

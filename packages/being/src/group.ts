@@ -180,6 +180,7 @@ export function httpGroupBridge(config: {
   baseURL: string
   token: string
   transport: GroupTransport
+  being?: string
 }): GroupBridge {
   const base = config.baseURL.replace(/\/+$/u, '')
   const request = async <T>(
@@ -192,6 +193,7 @@ export function httpGroupBridge(config: {
       headers: {
         Authorization: `Bearer ${config.token}`,
         'Content-Type': 'application/json',
+        ...(config.being ? { 'X-Friday-Being': config.being } : {}),
       },
       ...(body === undefined ? {} : { body }),
     })
@@ -371,8 +373,7 @@ export function groupPlugin(
       },
     ],
   }
-  async function pending(): Promise<PendingItem[]> {
-    const entries = await bridge.pending()
+  function syncPending(entries: readonly GroupPending[]): PendingItem[] {
     const items: PendingItem[] = []
     for (const entry of entries) {
       syncGroup(entry.group)
@@ -387,12 +388,32 @@ export function groupPlugin(
         urgent: entry.mentionsSelf,
         priority: entry.mentionsSelf ? 'urgent' : 'normal',
         interest,
+        saturation: Math.min(1, entry.unread / 10),
+        relevance: entry.mentionsSelf ? 1 : 0.5,
         title: entry.group.title,
       })
     }
     return items
   }
-  return { tools, pending, syncGroup }
+  async function pending(): Promise<PendingItem[]> {
+    return syncPending(await bridge.pending())
+  }
+  return { tools, pending, syncPending, syncGroup }
+}
+
+export function groupBeings<T extends { name: string }>(
+  env: Record<string, string | undefined>,
+  identities: readonly T[],
+): T[] {
+  const scope = env.FRIDAY_BEING_GROUP_BRIDGE_BEINGS ?? env.FRIDAY_BEING_GROUP_BRIDGE_BEING
+  if (!scope || !scope.trim() || scope.trim() === '*') return [...identities]
+  const allowed = new Set(
+    scope
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
+  )
+  return identities.filter((identity) => allowed.has(identity.name))
 }
 
 export function groupToolsFromEnv(
@@ -400,11 +421,27 @@ export function groupToolsFromEnv(
   being: BeingRef,
   transport: GroupTransport | undefined,
   sessions: ReturnType<typeof openSessions>,
+  onEvent?: (type: string, data: Record<string, unknown>) => void,
 ): ToolProvider | undefined {
   const url = env.FRIDAY_BEING_GROUP_BRIDGE_URL
   const token = env.FRIDAY_BEING_GROUP_BRIDGE_TOKEN
-  const scoped = env.FRIDAY_BEING_GROUP_BRIDGE_BEING
-  if (!url || !token || !transport || (scoped && scoped !== being.name)) return
-  const bridge = httpGroupBridge({ baseURL: url, token, transport })
+  if (!url || !token || !transport) return
+  if (!groupBeings(env, [being]).length) return
+  const raw = httpGroupBridge({ baseURL: url, token, transport, being: being.name })
+  const bridge: GroupBridge = onEvent
+    ? {
+        ...raw,
+        async read(group, before) {
+          const page = await raw.read(group, before)
+          onEvent('group.read', { group, messages: page.messages.length })
+          return page
+        },
+        async send(group, text) {
+          const message = await raw.send(group, text)
+          onEvent('group.send', { group, messageId: message.id, text })
+          return message
+        },
+      }
+    : raw
   return groupPlugin(bridge, { being, sessions }).tools
 }

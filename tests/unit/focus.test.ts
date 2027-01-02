@@ -2,10 +2,13 @@ import { expect, test, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { createTurnQueue, type ModelProvider } from '@kinyo/harness'
 import {
+  MAX_POLL_MS,
+  MIN_POLL_MS,
   createWake,
   fallbackFocus,
   openFocus,
   pendingFingerprint,
+  pollDelay,
   subconscious,
   type PendingItem,
 } from '../../packages/being/src/focus.js'
@@ -49,8 +52,26 @@ test('pendingFingerprint and fallbackFocus group by session priority', () => {
   expect(focus.expiresAt).toBe(150)
   expect(focus.fingerprint).toBe(pendingFingerprint(pending))
   expect(focus.sessions).toEqual([
-    { session: 'b', priority: 3, summary: 'hello', suggestion: 'respond now', memories: ['m1', 'm2', 'm3'] },
-    { session: 'a', priority: 2, summary: 'hello', suggestion: 'review when free', memories: ['m1', 'm2', 'm3'] },
+    {
+      session: 'b',
+      priority: 3,
+      summary: 'hello',
+      suggestion: 'respond now',
+      memories: ['m1', 'm2', 'm3'],
+      scores: { interest: 1, saturation: 0, relevance: 1 },
+      pollAfterMs: 0,
+      nextCheckAt: 50,
+    },
+    {
+      session: 'a',
+      priority: 2,
+      summary: 'hello',
+      suggestion: 'review when free',
+      memories: ['m1', 'm2', 'm3'],
+      scores: { interest: 0.7, saturation: 0.1, relevance: 0.7 },
+      pollAfterMs: 53400,
+      nextCheckAt: 53450,
+    },
   ])
   const group = fallbackFocus([item({ kind: 'group', priority: 'urgent' })])
   expect(group.sessions[0]).toMatchObject({ priority: 3, suggestion: 'respond now' })
@@ -276,8 +297,32 @@ test('normal wakes run subconscious once, persist focus and isolate sessions', a
   const first = await wake.wake()
   expect(first).toEqual({ woke: true, sessions: ['a', 'b'], urgent: [] })
   expect(seen).toEqual({
-    a: { globalNotes: ['shared'], slice: { session: 'a', priority: 2, summary: 'A summary', suggestion: 'A action', memories: ['ma'] } },
-    b: { globalNotes: ['shared'], slice: { session: 'b', priority: 1, summary: 'B summary', suggestion: 'B action', memories: ['mb'] } },
+    a: {
+      globalNotes: ['shared'],
+      slice: {
+        session: 'a',
+        priority: 2,
+        summary: 'A summary',
+        suggestion: 'A action',
+        memories: ['ma'],
+        scores: { interest: 0.7, saturation: 0.1, relevance: 0.7 },
+        pollAfterMs: 53400,
+        nextCheckAt: 53500,
+      },
+    },
+    b: {
+      globalNotes: ['shared'],
+      slice: {
+        session: 'b',
+        priority: 1,
+        summary: 'B summary',
+        suggestion: 'B action',
+        memories: ['mb'],
+        scores: { interest: 0.9, saturation: 0.4, relevance: 0.5 },
+        pollAfterMs: 55200,
+        nextCheckAt: 55300,
+      },
+    },
   })
   expect(generate).toHaveBeenCalledOnce()
   const stored = focus.read()!
@@ -378,4 +423,105 @@ test('a wake turn receives its focus slice and plugin tools without mixing sessi
   expect(model.inputs[2]!.context).not.toContain('slice-one')
   expect(model.inputs[2]!.previous).toHaveLength(1)
   model.verify()
+})
+
+
+test('pollDelay maps scores to 30s-2min and clamps bad values', () => {
+  expect(pollDelay({ interest: 1, saturation: 0, relevance: 1 })).toBe(MIN_POLL_MS)
+  expect(pollDelay({ interest: 0, saturation: 1, relevance: 0 })).toBe(MAX_POLL_MS)
+  expect(pollDelay({ interest: 9, saturation: -3, relevance: 5 })).toBe(MIN_POLL_MS)
+  expect(pollDelay({ interest: -2, saturation: 4, relevance: -1 })).toBe(MAX_POLL_MS)
+  expect(pollDelay({ interest: Number.NaN, saturation: Number.NaN, relevance: Number.NaN })).toBe(102000)
+  const mid = pollDelay({ interest: 0.5, saturation: 0.4, relevance: 0.5 })
+  expect(mid).toBeGreaterThan(MIN_POLL_MS)
+  expect(mid).toBeLessThan(MAX_POLL_MS)
+  const hot = fallbackFocus([item({ kind: 'group', interest: 1, saturation: 0, relevance: 1 })], { now: () => 1000 })
+  expect(hot.sessions[0]).toMatchObject({
+    pollAfterMs: MIN_POLL_MS,
+    nextCheckAt: 1000 + MIN_POLL_MS,
+    scores: { interest: 1, saturation: 0, relevance: 1 },
+  })
+  const saturated = fallbackFocus([item({ kind: 'group', interest: 0.2, saturation: 1, relevance: 0.2 })], { now: () => 1000 })
+  expect(saturated.sessions[0]!.pollAfterMs).toBeGreaterThan(hot.sessions[0]!.pollAfterMs)
+  expect(saturated.sessions[0]!.pollAfterMs).toBeLessThanOrEqual(MAX_POLL_MS)
+  expect(saturated.sessions[0]!.nextCheckAt).toBe(1000 + saturated.sessions[0]!.pollAfterMs)
+})
+
+test('subconscious focus validates scores and clamps nextCheckAt/pollAfterMs', async () => {
+  const pending = [
+    item({ session: 'a', kind: 'group' }),
+    item({ session: 'b', kind: 'group' }),
+    item({ session: 'c', urgent: true }),
+    item({ session: 'd', kind: 'group' }),
+    item({ session: 'e', kind: 'group' }),
+  ]
+  const raw = JSON.stringify({
+    globalNotes: [],
+    defer: [],
+    sessions: [
+      { session: 'a', priority: 1, summary: 'a', suggestion: 'x', memories: [], scores: { interest: 1, saturation: 0, relevance: 1 }, pollAfterMs: 1 },
+      { session: 'b', priority: 1, summary: 'b', suggestion: 'x', memories: [], scores: { interest: 0, saturation: 1, relevance: 0 }, nextCheckAt: 10 },
+      { session: 'c', priority: 3, summary: 'c', suggestion: 'x', memories: [], pollAfterMs: 60000 },
+      { session: 'd', priority: 1, summary: 'd', suggestion: 'x', memories: [], scores: { interest: 'bad' }, pollAfterMs: 999999 },
+      { session: 'e', priority: 1, summary: 'e', suggestion: 'x', memories: [], scores: [] },
+    ],
+  })
+  const focus = await subconscious({ provider: reply(raw), pending, now: () => 1000 })
+  expect(focus.sessions.find((slice) => slice.session === 'a')).toMatchObject({
+    pollAfterMs: MIN_POLL_MS,
+    nextCheckAt: 1000 + MIN_POLL_MS,
+    scores: { interest: 1, saturation: 0, relevance: 1 },
+  })
+  expect(focus.sessions.find((slice) => slice.session === 'b')).toMatchObject({
+    pollAfterMs: MIN_POLL_MS,
+    nextCheckAt: 1000 + MIN_POLL_MS,
+    scores: { interest: 0, saturation: 1, relevance: 0 },
+  })
+  expect(focus.sessions.find((slice) => slice.session === 'c')).toMatchObject({ pollAfterMs: 0, nextCheckAt: 1000 })
+  expect(focus.sessions.find((slice) => slice.session === 'd')).toMatchObject({
+    pollAfterMs: MAX_POLL_MS,
+    nextCheckAt: 1000 + MAX_POLL_MS,
+    scores: { interest: 0.5, saturation: 0.4, relevance: 0.5 },
+  })
+  expect(focus.sessions.find((slice) => slice.session === 'e')).toMatchObject({
+    pollAfterMs: 73200,
+    nextCheckAt: 74200,
+    scores: { interest: 0.5, saturation: 0.4, relevance: 0.5 },
+  })
+})
+
+test('scheduled wakes wait until nextCheckAt and reuse cached focus', async () => {
+  const db = new DatabaseSync(':memory:')
+  let now = 1000
+  const focus = openFocus(db, 'space', () => now)
+  const pending = [item({ session: 'g', kind: 'group', interest: 0.9 })]
+  const draft = JSON.stringify({
+    globalNotes: [],
+    defer: [],
+    sessions: [{ session: 'g', priority: 1, summary: 'later', suggestion: 'reply', memories: [], pollAfterMs: 60000 }],
+  })
+  const inner = reply(draft)
+  const provider = vi.fn(inner.generate.bind(inner))
+  const run = vi.fn(async () => 'ok')
+  const wake = createWake({
+    name: 'Friday',
+    pending: () => pending,
+    focus,
+    provider: { generate: provider },
+    run,
+    now: () => now,
+    schedule: true,
+  })
+  expect(await wake.wake()).toEqual({ woke: true, sessions: [], urgent: [] })
+  expect(run).not.toHaveBeenCalled()
+  expect(focus.read()!.sessions[0]!.nextCheckAt).toBe(61000)
+  expect(provider).toHaveBeenCalledOnce()
+  now = 60999
+  await wake.wake()
+  expect(run).not.toHaveBeenCalled()
+  expect(provider).toHaveBeenCalledOnce()
+  now = 61000
+  expect(await wake.wake()).toEqual({ woke: true, sessions: ['g'], urgent: [] })
+  expect(run).toHaveBeenCalledOnce()
+  expect(provider).toHaveBeenCalledOnce()
 })
