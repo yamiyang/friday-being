@@ -121,12 +121,25 @@ test('session metadata covers A2A actors, observers, schedule fields and updates
     relevance: 0.75,
     schedule: { nextCheckAt: 500, interest: 0.5, relevance: 0.75 },
   })
-  store.ensure('a1', { ...peer, title: 'Renamed', goal: 'next' })
+  store.ensure('a1', { ...peer, title: 'Ignored', goal: 'next' })
   expect(store.list().find((item) => item.id === 'a1')).toMatchObject({
+    title: 'Peer',
+    goal: 'next',
+    nextCheckAt: 500,
+  })
+  expect(store.rename('a1', 'Renamed')).toMatchObject({
+    id: 'a1',
     title: 'Renamed',
     goal: 'next',
     nextCheckAt: 500,
   })
+  store.ensure('a1', peer)
+  expect(store.rename('a1', 'x'.repeat(80)).title).toHaveLength(80)
+  expect(store.rename('a1', 'Renamed').title).toBe('Renamed')
+  expect(store.list().find((item) => item.id === 'a1')!.title).toBe('Renamed')
+  expect(() => store.rename('missing', 'x')).toThrow('NOT_FOUND')
+  for (const title of ['', ' ', 'x'.repeat(81)])
+    expect(() => store.rename('a1', title)).toThrow('INVALID_INPUT')
   db.close()
 })
 

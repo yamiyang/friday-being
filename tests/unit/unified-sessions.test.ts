@@ -181,3 +181,26 @@ test('maintenance turns and deferred turns do not create session entries', async
   expect(person.sessions.list()).toEqual([])
   db.close()
 })
+
+test('renaming a session persists across later turns', async () => {
+  const db = new DatabaseSync(':memory:')
+  const person = openBeing(db, options)
+  const model = script('first', 'second')
+  await person.send(
+    { event: 'e1', audience: 'owner', session: 's', user: 'one' },
+    model.provider,
+  )
+  expect(person.sessions.rename('s', 'My project')).toMatchObject({
+    id: 's',
+    title: 'My project',
+  })
+  await person.send(
+    { event: 'e2', audience: 'owner', session: 's', user: 'two' },
+    model.provider,
+  )
+  model.verify()
+  expect(person.sessions.list()[0]!.title).toBe('My project')
+  expect(() => person.sessions.rename('missing', 'x')).toThrow('NOT_FOUND')
+  expect(() => person.sessions.rename('s', 'x'.repeat(81))).toThrow('INVALID_INPUT')
+  db.close()
+})

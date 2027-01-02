@@ -88,7 +88,9 @@ export interface SocialOptions {
   /** Lend a Body to one conversation. Contacts get none by default. */
   body?(contact: Person, session: string): BodyLoan | undefined
   /** Resolve and register an A2A conversation in the host's session index. */
-  session?(contact: Person, principal: string, contextId: string): string
+  session?(contact: Person, principal: string, contextId: string, title?: string): string
+  /** The title of one local session, sent to peers as A2A metadata. */
+  title?(session: string): string | undefined
   /** Decide about actions that are not covered by a Body loan. */
   review?(contact: Person, action: Action): Promise<boolean>
   /** Decide as the owner of a Body. */
@@ -194,9 +196,10 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
     stop: AbortSignal,
     attachments: ImageAttachment[] | undefined,
     parts: unknown[],
+    title?: string,
   ) {
     const session =
-      options.session?.(contact, principal, task.contextId!) ??
+      options.session?.(contact, principal, task.contextId!, title) ??
       digest('a2a', principal, task.contextId, ...(contact.access ? [contact.access] : []))
     const loan = contact.access === 'chat' ? undefined : options.body?.(contact, session)
     if (loan) tasks.touch(principal, task.id)
@@ -262,7 +265,11 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
       if (!allowed) return yield { state: 'TASK_STATE_REJECTED' }
       yield { state: 'TASK_STATE_WORKING' }
       restricted = contact.access === 'delegate'
-      outcome = await converse(contact, run, user, stop, attachments, message.parts)
+      const title =
+        typeof message.metadata?.sessionTitle === 'string'
+          ? message.metadata.sessionTitle
+          : undefined
+      outcome = await converse(contact, run, user, stop, attachments, message.parts, title)
     } finally {
       turns.leave(principal)
       release()
@@ -417,12 +424,14 @@ export async function openSocial(options: SocialOptions): Promise<Social> {
           const contextId = conversation(scope.session, to!)
           const progress: Progress = { question: '', artifacts: new Map() }
           const wait = limited(signal)
+          const title = options.title?.(scope.session)
           const message = {
             messageId: operationId,
             role: 'ROLE_USER' as const,
             contextId,
             taskId: questions.get(contextId),
             parts: [{ text: content! }],
+            ...(title ? { metadata: { sessionTitle: title } } : {}),
           }
           async function follow() {
             for await (const event of target.client.stream({ message }, wait)) {

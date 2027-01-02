@@ -384,6 +384,8 @@ export function runtimeFactory(library: typeof openLibrary) {
         },
         interject: (name: string, session: string, value: string) =>
           withSessions(name, (store) => store.interject(session, value)),
+        rename: (name: string, session: string, title: string) =>
+          withSessions(name, (store) => store.rename(session, title)),
       },
       recent(name: string) {
         return db
