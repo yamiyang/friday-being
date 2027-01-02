@@ -101,9 +101,10 @@ try {
   symlinkSync(resolve('node_modules'), resolve(cwd, 'node_modules'), 'dir')
   // Always validate the whole baseline. A single failing assertion kills a mutant.
   // Fall back to the full suite before declaring any survivor.
+  let last = ''
   function run(file) {
     const focus = { index: 'agent', dream: 'background', client: 'connect', online: 'runtime' }
-    const tests = file ? ['tests/unit/' + (focus[file] ?? file) + '.test.ts'] : []
+    const tests = file ? ['tests/unit/' + (focus[file] ?? file) + '.test.ts'] : ['tests/unit']
     if (file === 'social') tests.push('tests/unit/connect.test.ts')
     const result = spawnSync(
       resolve('node_modules/.bin/vitest'),
@@ -117,11 +118,12 @@ try {
     )
     if (result.status === 0) return true
     const log = result.stdout + result.stderr
+    last = log
     assert.equal(result.status, 1, log)
     assert.match(log, /Tests\s+\d+ failed/, log)
     return false
   }
-  assert(run(), 'Baseline failed')
+  assert(run(), 'Baseline failed\n' + last)
   for (const [file, from, to] of faults) {
     const path = resolve(cwd, 'packages/being/src', file + '.ts')
     const source = readFileSync(path, 'utf8')
