@@ -74,6 +74,8 @@ export interface Options {
   learnFromOwner?: boolean
   timeZone?: string
   critic?: CriticOptions
+  /** Host/plugin tools offered to every interactive turn. */
+  tools?: readonly ToolProvider[]
 }
 // Kept outside Turn so serialized chat input can never confer host authority.
 export interface BodyAccess {
@@ -103,6 +105,8 @@ export interface Turn extends View {
   recordUser?: boolean
   /** Explicit addressee for the assistant reply (for owner interjections). */
   replyTo?: string
+  /** Relevant focus slice and global notes for this session's wake turn. */
+  focus?: string
 }
 
 export type Outcome =
@@ -141,6 +145,7 @@ export function openBeing(
     context = 24576,
     backgroundCompaction = true,
     turnTimeoutMs,
+    tools = [],
   }: Options,
 ) {
   const unlimited = steps === UNLIMITED_STEPS
@@ -308,6 +313,7 @@ export function openBeing(
       parts,
       recordUser = true,
       replyTo,
+      focus,
     }: Turn,
     provider: ModelProvider,
     activity: Activity,
@@ -352,6 +358,7 @@ export function openBeing(
     const recall = memory(store, teamNotes, () => links)
     const grants = ['memory.read']
     for (const { tools } of access?.tools ?? []) grants.push(...tools.map((tool) => tool.name))
+    for (const provider of tools) grants.push(...provider.tools.map((tool) => tool.name))
     if (learn) grants.push('memory.remember')
     if (standardTurn) grants.push('introspect', ...sessionTools)
     const scoped =
@@ -395,6 +402,12 @@ export function openBeing(
                       session,
                       note: 'Use session.list/read/members for your own conversations; session.current and session.rename act on this conversation. Only claim a message was sent when a tool result confirms it.',
                     }),
+                    required: true,
+                  })
+                if (focus)
+                  fragments.push({
+                    id: 'focus',
+                    content: focus,
                     required: true,
                   })
                 const pending = sessions.pending(session)
@@ -492,6 +505,7 @@ export function openBeing(
                   }),
                 ]
               : []),
+            ...tools,
           ],
         }
       },
@@ -772,3 +786,30 @@ export {
 } from '@kinyo/harness'
 
 export { dreamLinks } from './dream.js'
+
+export {
+  InMemoryGroupBridge,
+  httpGroupBridge,
+  groupPlugin,
+  type BeingRef,
+  type GroupBridge,
+  type GroupInfo,
+  type GroupMember,
+  type GroupMessage,
+  type GroupPending,
+  type GroupRead,
+  type GroupTransport,
+} from './group.js'
+export {
+  createWake,
+  fallbackFocus,
+  openFocus,
+  pendingFingerprint,
+  subconscious,
+  type FocusDraft,
+  type FocusSlice,
+  type FocusV1,
+  type PendingItem,
+  type WakeFocus,
+  type WakeResult,
+} from './focus.js'

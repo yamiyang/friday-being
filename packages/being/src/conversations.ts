@@ -339,6 +339,28 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
       .all(space, id)
       .map(toMessage)
   }
+  function updateMeta(session: string, init: SessionInit): SessionSummary {
+    const id = text(session)
+    const changed = db
+      .prepare(
+        `UPDATE sessions_v1 SET kind=?,title=?,participants=?,members=?,next_check_at=?,
+           interest=?,relevance=?,updated_at=? WHERE space=? AND id=?`,
+      )
+      .run(
+        init.kind,
+        text(init.title),
+        JSON.stringify(init.participants),
+        JSON.stringify(init.members),
+        init.nextCheckAt ?? null,
+        init.interest ?? null,
+        init.relevance ?? null,
+        now(),
+        space,
+        id,
+      ).changes
+    if (changed !== 1) throw Error('NOT_FOUND')
+    return get(id)!
+  }
   function setStatus(session: string, status: SessionStatus) {
     db.prepare('UPDATE sessions_v1 SET status=?, updated_at=? WHERE space=? AND id=?').run(
       status,
@@ -392,6 +414,7 @@ export function openSessions(db: DatabaseSync, space: string, now: () => number)
     page,
     read,
     setStatus,
+    updateMeta,
     rename,
     stop,
     a2a,

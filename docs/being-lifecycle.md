@@ -1,6 +1,6 @@
 # Being 生命周期、会话与调度设计
 
-本文记录 Being 侧个人生命周期、会话索引、插话唤醒、A2A 异步交付、Peer 认知与工具边界，以及和 Harness 队列/预算的对接方式。实现以当前代码与测试为准；潜意识 `focus_v1` 目前只记录设计，尚未实现。
+本文记录 Being 侧个人生命周期、会话索引、插话唤醒、A2A 异步交付、Peer 认知与工具边界、群聊插件与潜意识 `focus_v1`，以及和 Harness 队列/预算的对接方式。实现以当前代码与测试为准。
 
 ## 1. 个人生命周期
 
@@ -9,9 +9,11 @@
 - **兴趣轮询**：没有立即事件时，按 Being 的兴趣/相关度与冷却时间做低频检查；不是每条会话都轮询，只对有待办或 `nextCheckAt` 到期的会话安排检查。轮询任务优先级低于即时消息。
 - **待办索引**：`sessions_v1` 是统一会话索引，包含 `id/kind/title/goal/participants/members/lastMessage/to/unread/status/updatedAt` 及可选的调度字段。Being 用 `session.list/read/members` 找到有未读、状态为 `running/stopped` 或带目标的会话；未读数在读会话后清零。
 - **会话隔离、记忆共享**：每个会话有独立的 `session_messages_v1` 消息序列和独立的 Harness window（上下文历史/压缩/摘要）；`lastMessage/unread` 按会话维护。所有会话共享同一个 Being 的长期记忆、心理状态与生活状态；记忆召回只按当前会话视图和 `domain` 过滤，不把其他会话原文注入当前会话。
-- **潜意识 `focus_v1`（设计记录，后续实现）**：两阶段后台整理。
-  1. 采集阶段：在会话空闲或低优先级 tick 时，用副模型（auxiliary）对本会话最近的待办、未答问题和情绪信号做摘要，写入 `focus_v1(session, at, summary, questions, signals, expires_at)`；只读会话索引与近期消息，不改变会话状态。
-  2. 应用阶段：下一次唤醒或生命周期 tick 时，把未过期的 focus 作为提示上下文注入（低权重、可被新消息覆盖），用于决定是否主动跟进；过期的 focus 只保留审计，不注入模型。实现时沿用当前单飞/预算约束，不新增常驻模型轮询。
+- **潜意识 `focus_v1`（已实现，`focus.ts`）**：两阶段后台整理。
+  1. 采集阶段：`subconscious()` 读取 pending providers（A2A/群/todo/owner）、memory 与 psyche，用副模型（auxiliary，`maxOutput=1024`，超时默认 8s）在后台生成 `focus_v1`；不调用任何对外发送工具。结果包含 `version:1`、`revision/updatedAt/expiresAt`、`fingerprint`、`globalNotes`、按 session 的 `{priority, summary, suggestion, memories}` 与 `defer`。持久化在 `focus_v1(space, revision, updated_at, expires_at, payload)`，同一 pending 指纹且未过期时复用，过期或 pending 变化时重建并递增 revision；副模型超时、报错、返回非法 JSON 或遗漏 session 时回退确定性 focus（`fallbackFocus`）。
+  2. 应用阶段：`createWake()` 在存在 pending 时先运行 subconscious，再按 focus 的 session 列表逐个提交独立 turn；每个 session 只注入自己的 focus slice + 全局 `globalNotes`，各自使用独立的 Harness window（不拼 mega-turn）。`defer` 中的 session 跳过；无 pending、或普通群兴趣低于阈值（默认 0.5）时不唤醒、不调用副模型。
+  3. 紧急快速路径：owner/A2A/群 @ 等 `urgent` 项直接以 `priority:'urgent'` 提交 Harness `createTurnQueue`（不可抢占），不等待副模型；普通 session 使用 `priority:'normal'` 可抢占。队列负责单飞、抢占与去重，预算继续由 Harness budget 控制。
+  4. 接口：`openFocus(db, space, now)`、`subconscious(options)`、`fallbackFocus(pending, options)`、`createWake(options)` 从 `@kinyo/being` 导出；宿主把 pending provider（如 `groupPlugin.pending`）和运行函数（调用 `person.send` 并传入 `focus`）接上即可。
 
 ## 2. 并发、合并与预算：交给 Harness
 
@@ -46,14 +48,18 @@ Being 不再维护版本号或 dirty 标记。待办直接作为带优先级的�
 
 - 认知上下文：owner 与 peer 的 interactive turn 使用 `mind.psyche(domain)`，带 `reasoningEffort`、记忆召回策略、生活/心理记录与疲劳触发 dream；team 与 maintenance 保持原行为。
 - 工具对等：peer interactive 不再裁剪 grants/tools，与 owner 正常 interactive 会话使用同一套工具：`memory.read`、`introspect`、`session.list/session.read/session.members`、`history.provider`、`selfObservation`、Body 工具和 contact 工具（contact.list/send/check），并额外保留绑定当前会话的 `session.current/session.rename`（`being.currentSession` provider）。`session.current` 返回当前会话摘要、自身成员角色、最近 20 条消息（含 `to`）与发给本 Being 的 owner 插话；`session.rename` 仅允许该会话的 `participant` 修改 1–80 字符标题；observer 抛 `TOOL_FAILED`。`check` 回调在每次执行前检测视图过期（策略变化返回 `STALE_VIEW`）。
-- 隐私视图：peer 的 memory 视图仍为空目录（不暴露 owner 私有记忆、team notes、persona）；工具列表与 owner 一致，但 `memory.read` 对 peer 没有可读条目（`UNAVAILABLE`）。模型返回文本不会被当作对外发送，只有工具结果确认后才算已发送。
+- 记忆视图：peer 与 owner 使用同一 personal memory 视图（可读 Being 自己的 memory 目录与 `memory.read`）；persona 仍只在 owner 会话注入。模型返回文本不会被当作对外发送，只有工具结果确认后才算已发送。
 - A2A 会话参与者：`conversationMeta` 的 `participants` 只放 Being 与对端 actor；owner 只出现在 `members` 中且角色为 `observer`，避免 Chat 把 A2A 子会话挂到 Owner 行重复展示。`session.members` 对不在 participants 中的 observer 只返回 actorId/role。
-- 群组：群聊插件与 Chat GroupBridge 对齐，见后续群聊设计；当前 `kind: 'group'` 会话与 `audience: 'team'` 沿用旧行为。
+- **群聊插件（`group.ts`）**：Chat 群服务是 source of truth（建群/成员/群标题/加密消息/fanout/未读/observer）；Being 插件只做桥接与个人会话投影，不实现群加密/fanout。
+  - 接口 `GroupBridge`：`create(title, members)`、`add(group, member)`、`send(group, text)`、`read(group, before?)`、`members(group)`、`pending()`。`pending()` 返回 `{group, messages, unread, mentionsSelf}[]`，observer 不产生未读；`InMemoryGroupBridge` 用于本地测试，`httpGroupBridge({baseURL, token, transport})` 通过宿主注入的 `GroupTransport` 访问 Chat 本地 HTTP bridge（`Authorization: Bearer <0600 secret>`；端点：`GET /pending`、`GET /groups/:id/messages?before=`、`POST /groups/:id/messages`、`GET/POST /groups/:id/members`、`POST /groups`）。不直接使用全局 fetch，保持生产边界检查。
+  - 工具 `being.groups`：`group.create(title, members)`、`group.add(group, member)`、`group.send(group, text)`（write + owner approval）、`group.read(group, before)`、`group.members(group)`；工具参数缺失抛 `INVALID_ARGUMENTS`。
+  - 群 session 投影：id 为 `group:<groupId>`，`kind:'group'`，标题/成员来自 Chat；`participants` 只含 Being 与 participant 成员，owner 固定在 `members` 中为 observer；Chat 标题/成员更新通过 `sessions.updateMeta` 同步；群消息按 message id 去重后写入 `sessions_v1/session_messages_v1`，`group.read` 清 unread。
+  - pending 与唤醒：`groupPlugin.pending()` 把未读群消息转为 `PendingItem`（`session:'group:<id>'`，普通群 `priority:'normal'`，`@Being` 为 `urgent`），交给 `createWake`；普通群受兴趣阈值过滤，`@Being` 走紧急快速路径；`group.send` 由 Being 回复并写回群 session transcript。
 
 ## 6. 副模型与测试
 
 - 副模型配置在 `model.json` 的 `auxiliary` 字段（`{ baseURL?, model, apiKey? }`，`model` 必填，`baseURL/apiKey` 缺省回退主模型）；`saveModelProfile/readModelProfile` 保留该字段，`mainModel` 剥离后再传给主 provider，`auxiliaryModel` 无配置时回退主模型。critic/reviewer 优先 `FRIDAY_BEING_CRITIC_MODEL`，否则使用 auxiliary；后续情绪/潜意识摘要复用同一端点。
 - 测试分层：
-  - 单元测试：`tests/unit/*`，100% 行/分支/函数/语句覆盖，含当前会话工具、旧表迁移、owner 插话路由/排队/取消、peer 认知与工具、副模型、social Harness 队列、runtime IPC。
+  - 单元测试：`tests/unit/*`，100% 行/分支/函数/语句覆盖，含当前会话工具、旧表迁移、owner 插话路由/排队/取消、peer 认知/工具/记忆读取、副模型、social Harness 队列、runtime IPC、群聊插件（InMemory/HTTP bridge、工具、pending、observer、@ 紧急、group session 投影）、潜意识 focus_v1（两阶段、持久化/过期/重建、逐 session 隔离、无 pending/低兴趣不唤醒、紧急快速路径、超时/失败回退）。
   - 集成测试：`tests/integration/being-flow.test.ts`，真实 SQLite + 两个 runtime + 真实 A2A 通道 + fake model provider，覆盖：A2A 标题同步与复用、peer 工具对等、A2A participants 不含 owner、owner 插话只唤醒目标会话并快速返回、pending 清零、回复 owner 不触发对端、A1→A2 正常触发 A2、长思考异步返回/排队/失败保留消息/旧客户端无标题。
   - 运行：`pnpm test`（build/typecheck/unit+integration/checks）、`pnpm mutate`、`pnpm controls`、`pnpm pack:npm`、`pnpm test:release`。
