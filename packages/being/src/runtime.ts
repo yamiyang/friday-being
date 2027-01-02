@@ -342,7 +342,7 @@ export function runtimeFactory(library: typeof openLibrary) {
     const lifecycleQueues = new Map<string, ReturnType<typeof createTurnQueue>>()
     const waking = new Set<string>()
     let lifecycleRunning: Promise<void> | undefined
-    let pollRunning: Promise<void> | undefined
+    let pollRunning: Promise<unknown> | undefined
     let closing = false
     function trigger(name: string, session: string): boolean {
       const prior = last.get(name)
@@ -409,6 +409,21 @@ export function runtimeFactory(library: typeof openLibrary) {
       }
       trigger(name, session)
     }
+    function recoverPending(name: string, identity: Identity) {
+      const resident = residents.get(name)
+      let store: ReturnType<typeof library> | undefined
+      const actor = resident?.actor ?? (store = library(home, env)).open(identity)
+      try {
+        const event = actor.recoverPending(0)
+        if (!event) return
+        db.prepare(
+          "UPDATE turns_v1 SET reply=? WHERE name=? AND id=? AND (reply IS NULL OR reply->>'code' IN ('NEEDS_RECONCILIATION','INTERRUPTED'))",
+        ).run(JSON.stringify(failed('RECONCILED')), name, event)
+        trace(name, 'wake.recover', { event, action: 'reconciled', used: 0 })
+      } finally {
+        store?.close()
+      }
+    }
     function submit(input: Submission, recordUser = true) {
       const { name, session, id, message, cwd, identity, mode, model, localExec } = input
       const key = scope(input)
@@ -432,6 +447,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       }
       if (active.has(name)) throw Error('BUSY')
       const actor = resident(input)
+      recoverPending(name, identity)
       last.set(name, input)
       db.prepare("INSERT INTO turns_v1 VALUES(?,?,?,?,?,'[]',NULL)").run(
         key,
@@ -559,6 +575,7 @@ export function runtimeFactory(library: typeof openLibrary) {
     }
     async function wakeBeingOnce(identity: Identity, items: PendingItem[]) {
       const name = identity.name
+      recoverPending(name, identity)
       const bridge = groupBridgeFor(name)!
       const context = lifecycleContext(name, identity)
       const queue = lifecycleQueues.get(name) ?? createTurnQueue({ concurrency: 1 })
@@ -639,29 +656,43 @@ export function runtimeFactory(library: typeof openLibrary) {
         const plans: { identity: Identity; items: PendingItem[] }[] = []
         for (const identity of identities) {
           const name = identity.name
-          const bridge = groupBridgeFor(name)!
-          const queued = discovered.get(name)
-          const entries = queued ?? (await bridge.pending())
-          if (active.has(name) || channels.receiving(name)) {
-            trace(name, 'wake.busy', { reason: 'active', sessions: entries.map((entry) => sessionIdOf(entry.group.id)) })
-            continue
+          try {
+            const bridge = groupBridgeFor(name)!
+            const queued = discovered.get(name)
+            const entries = queued ?? (await bridge.pending())
+            if (active.has(name) || channels.receiving(name)) {
+              trace(name, 'wake.busy', { reason: 'active', sessions: entries.map((entry) => sessionIdOf(entry.group.id)) })
+              continue
+            }
+            if (queued) discovered.delete(name)
+            const plugin = groupPlugin(bridge, {
+              being: { id: name, name },
+              sessions: store.sessions(name),
+            })
+            const items = plugin.syncPending(entries)
+            if (items.length) plans.push({ identity, items })
+          } catch (error) {
+            trace(name, 'pending.error', { error: String(error) })
           }
-          if (queued) discovered.delete(name)
-          const plugin = groupPlugin(bridge, {
-            being: { id: name, name },
-            sessions: store.sessions(name),
-          })
-          const items = plugin.syncPending(entries)
-          if (items.length) plans.push({ identity, items })
         }
         const urgent = (item: PendingItem) => item.urgent === true || item.priority === 'urgent'
         for (const plan of plans) {
           const items = plan.items.filter(urgent)
-          if (items.length) await wakeBeing(plan.identity, items)
+          if (!items.length) continue
+          try {
+            await wakeBeing(plan.identity, items)
+          } catch (error) {
+            trace(plan.identity.name, 'wake.error', { error: String(error), urgent: true })
+          }
         }
         for (const plan of plans) {
           const items = plan.items.filter((item) => !urgent(item))
-          if (items.length) await wakeBeing(plan.identity, items)
+          if (!items.length) continue
+          try {
+            await wakeBeing(plan.identity, items)
+          } catch (error) {
+            trace(plan.identity.name, 'wake.error', { error: String(error), urgent: false })
+          }
         }
       } finally {
         store.close()
@@ -683,22 +714,30 @@ export function runtimeFactory(library: typeof openLibrary) {
         const identities = groupBeings(env, store.list())
         for (const identity of identities) {
           const name = identity.name
-          const bridge = groupBridgeFor(name)!
-          const entries = await bridge.pending()
-          const normalEntries = entries.filter((entry) => !entry.mentionsSelf)
-          if (normalEntries.length) discovered.set(name, normalEntries)
-          else discovered.delete(name)
-          const urgentEntries = entries.filter((entry) => entry.mentionsSelf)
-          if (!urgentEntries.length) continue
-          if (active.has(name) || channels.receiving(name)) {
-            trace(name, 'wake.busy', { reason: 'active', sessions: urgentEntries.map((entry) => sessionIdOf(entry.group.id)) })
-            continue
+          try {
+            const bridge = groupBridgeFor(name)!
+            const entries = await bridge.pending()
+            const normalEntries = entries.filter((entry) => !entry.mentionsSelf)
+            if (normalEntries.length) discovered.set(name, normalEntries)
+            else discovered.delete(name)
+            const urgentEntries = entries.filter((entry) => entry.mentionsSelf)
+            if (!urgentEntries.length) continue
+            if (active.has(name) || channels.receiving(name)) {
+              trace(name, 'wake.busy', { reason: 'active', sessions: urgentEntries.map((entry) => sessionIdOf(entry.group.id)) })
+              continue
+            }
+            const plugin = groupPlugin(bridge, {
+              being: { id: name, name },
+              sessions: store.sessions(name),
+            })
+            try {
+              await wakeBeing(identity, plugin.syncPending(urgentEntries))
+            } catch (error) {
+              trace(name, 'wake.error', { error: String(error), urgent: true })
+            }
+          } catch (error) {
+            trace(name, 'pending.error', { error: String(error) })
           }
-          const plugin = groupPlugin(bridge, {
-            being: { id: name, name },
-            sessions: store.sessions(name),
-          })
-          await wakeBeing(identity, plugin.syncPending(urgentEntries))
         }
       } finally {
         store.close()
@@ -707,7 +746,7 @@ export function runtimeFactory(library: typeof openLibrary) {
     function groupPoll() {
       if (pollRunning) return pollRunning
       pollRunning = runGroupPoll()
-        .catch(() => {})
+        .catch(Boolean)
         .finally(() => {
           pollRunning = undefined
         })

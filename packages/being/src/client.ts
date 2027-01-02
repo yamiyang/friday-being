@@ -706,6 +706,12 @@ function connectBeing(
     approve,
     connect,
     send,
+    recoverPending(used: number) {
+      const event = person.balance().pending
+      if (!event) return undefined
+      person.reconcile(event, used)
+      return event
+    },
     sessions: person.sessions,
     inspect,
     composerState,

@@ -183,17 +183,20 @@ export function httpGroupBridge(config: {
   being?: string
 }): GroupBridge {
   const base = config.baseURL.replace(/\/+$/u, '')
+  const withBeing = (path: string) => {
+    if (!config.being) return path
+    return path + (path.includes('?') ? '&' : '?') + 'being=' + encodeURIComponent(config.being)
+  }
   const request = async <T>(
     path: string,
     method = 'GET',
     body?: string,
   ): Promise<T> => {
-    const response = await config.transport(base + path, {
+    const response = await config.transport(base + withBeing(path), {
       method,
       headers: {
         Authorization: `Bearer ${config.token}`,
         'Content-Type': 'application/json',
-        ...(config.being ? { 'X-Friday-Being': config.being } : {}),
       },
       ...(body === undefined ? {} : { body }),
     })
