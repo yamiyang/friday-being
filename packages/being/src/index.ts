@@ -596,7 +596,7 @@ export function openBeing(
           persona: audience === 'owner' ? profile.persona : '',
         },
       },
-      limits: { steps, reserve, tokens: budget, context },
+      limits: { steps, reserve, tokens: budget, context, responseRetries: 2 },
       turnTimeoutMs,
       budget: { steps, timeMs: turnTimeoutMs, tokens: budget },
     })

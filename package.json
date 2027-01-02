@@ -1,6 +1,6 @@
 {
   "name": "@kinyo/being",
-  "version": "0.10.0-alpha.27",
+  "version": "0.10.0-alpha.28",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.20.0",
@@ -28,7 +28,7 @@
     "test:release": "node --experimental-test-coverage --test-coverage-include=scripts/release.mjs --test-coverage-include=scripts/pack-pair.mjs --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test tests/release.mjs"
   },
   "dependencies": {
-    "@kinyo/harness": "file:vendor/kinyo-harness-3.3.0-alpha.13.tgz"
+    "@kinyo/harness": "file:vendor/kinyo-harness-3.3.0-alpha.14.tgz"
   },
   "devDependencies": {
     "vitest": "5.1.2",
