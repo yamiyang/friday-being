@@ -65,7 +65,7 @@ packages:
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
   '@kinyo/harness@file:vendor/kinyo-harness-3.3.0-alpha.14.tgz':
-    resolution: {integrity: sha512-beV0KciBLcvQUJcQU2kRvMwn6a0E8gsecc5npZFbcDv5GJXjdt7ZSa6ijRkRJADmeyBpYiF3aNjaK3xVPx50fw==, tarball: file:vendor/kinyo-harness-3.3.0-alpha.14.tgz}
+    resolution: {integrity: sha512-3JbIKR29qGaTzwmet5iuf1m7y65LdmE/BaZuGgvyma5JIOUZkWmO5EwnuAVdPAr0GrjLovYUcXr4BWOztve2lQ==, tarball: file:vendor/kinyo-harness-3.3.0-alpha.14.tgz}
     version: 3.3.0-alpha.14
     engines: {node: '>=22.18'}
     hasBin: true
