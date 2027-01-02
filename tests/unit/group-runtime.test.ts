@@ -1377,7 +1377,7 @@ test('owner runtime injects high-priority memo policy/active summary and execute
     status: 'todo',
   })
   const lib2 = client.openLibrary(dir, {}, dir)
-  const memos = lib2.memo.list('Rio')
+  const memos = lib2.memo.list('Rio', { session: 'desk', status: 'all' })
   expect(memos.map((memo) => memo.title)).toEqual(expect.arrayContaining(['已有任务', '新任务']))
   expect(memos.find((memo) => memo.title === '新任务')).toMatchObject({ session_id: 'desk', tags: ['work'], priority: 2 })
   lib2.close()
@@ -1398,10 +1398,11 @@ test('group focus injects active memos and group turn uses the same Being memo t
   const session = 'group:' + group.id
   const lib = client.openLibrary(dir, {}, dir)
   lib.memo.add('Rio', { title: '群任务', sessionId: session, priority: 1, due: '2027-01-02' })
-  lib.memo.add('Rio', { title: '全局任务', status: 'doing' })
-  lib.memo.add('Rio', { title: '已完成任务', status: 'done' })
-  lib.memo.add('Rio', { title: '已归档任务', status: 'archived' })
-  lib.memo.add('Nova', { title: '别人的任务' })
+  lib.memo.add('Rio', { title: '全局任务', scope: 'being', status: 'doing' })
+  lib.memo.add('Rio', { title: '别的会话任务', sessionId: 'other-session' })
+  lib.memo.add('Rio', { title: '已完成任务', status: 'done', sessionId: session })
+  lib.memo.add('Rio', { title: '已归档任务', status: 'archived', sessionId: session })
+  lib.memo.add('Nova', { title: '别人的任务', sessionId: session })
   lib.close()
   bridge.receive(group.id, { senderId: 'bob', text: '电影会' })
   models.push(focusReply([slice(session, 'focus')]))
@@ -1410,6 +1411,7 @@ test('group focus injects active memos and group turn uses the same Being memo t
   expect(focus.sessions[0]!.memories.join('\n')).toContain('群任务')
   expect(focus.globalNotes.join('\n')).toContain('全局任务')
   const focusText = JSON.stringify(focus)
+  expect(focusText).not.toContain('别的会话任务')
   expect(focusText).not.toContain('已完成任务')
   expect(focusText).not.toContain('已归档任务')
   expect(focusText).not.toContain('别人的任务')
@@ -1438,6 +1440,7 @@ test('group focus injects active memos and group turn uses the same Being memo t
   expect(groupSystem.content).toContain('MEMO POLICY (HIGH PRIORITY')
   expect(groupSystem.content).toContain('群任务')
   expect(groupSystem.content).toContain('全局任务')
+  expect(groupSystem.content).not.toContain('别的会话任务')
   const groupNonSystem = JSON.stringify(groupBody.messages.filter((message: any) => message.role !== 'system'))
   expect(groupNonSystem).not.toContain('MEMO POLICY (HIGH PRIORITY')
   expect(groupNonSystem).not.toContain('memo:memo.policy')
@@ -1445,7 +1448,8 @@ test('group focus injects active memos and group turn uses the same Being memo t
   const groupRaw = JSON.stringify(groupBody)
   expect(groupRaw.indexOf('MEMO POLICY (HIGH PRIORITY')).toBeLessThan(groupRaw.indexOf('directory'))
   const lib2 = client.openLibrary(dir, {}, dir)
-  expect(lib2.memo.list('Rio').find((memo) => memo.title === '群回复任务')).toMatchObject({
+  expect(lib2.memo.list('Rio', { session }).find((memo) => memo.title === '群回复任务')).toMatchObject({
+    scope: 'session',
     session_id: session,
   })
   lib2.close()

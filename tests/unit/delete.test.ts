@@ -191,7 +191,7 @@ test('library delete cleans every Being store offline, keeps other Beings, is re
   expect(summary.removed.transcriptMessages).toBeGreaterThan(0)
   expect(library.list().map((item) => item.name)).toEqual(['Nova'])
   expect(library.sessions('River').list()).toEqual([])
-  expect(library.memo.inspect('River')).toEqual({ memos: [], activeCount: 0, doneCount: 0 })
+  expect(library.memo.inspect('River', 's1')).toEqual({ memos: [], activeCount: 0, doneCount: 0 })
   const riverSpace = JSON.stringify(['local', 'self', 'River'])
   const novaSpace = JSON.stringify(['local', 'self', 'Nova'])
   const memoryFile = join(root, 'memory.sqlite')
@@ -231,7 +231,7 @@ test('library delete cleans every Being store offline, keeps other Beings, is re
   } finally {
     plansDb.close()
   }
-  expect(library.memo.inspect('Nova').memos.map((memo) => memo.title)).toEqual(['task Nova'])
+  expect(library.memo.inspect('Nova', 's1').memos.map((memo) => memo.title)).toEqual(['task Nova'])
   await expect(library.delete('River')).rejects.toThrow('NOT_FOUND')
   await expect(library.delete('Ghost')).rejects.toThrow('NOT_FOUND')
   await expect(library.delete('Nova')).rejects.toThrow('LAST_BEING')
@@ -240,9 +240,9 @@ test('library delete cleans every Being store offline, keeps other Beings, is re
   try {
     expect(reopened.list().map((item) => item.name)).toEqual(['Nova'])
     expect(reopened.sessions('River').list()).toEqual([])
-    expect(reopened.memo.inspect('River')).toEqual({ memos: [], activeCount: 0, doneCount: 0 })
+    expect(reopened.memo.inspect('River', 's1')).toEqual({ memos: [], activeCount: 0, doneCount: 0 })
     expect(reopened.sessions('Nova').list().map((session) => session.id)).toEqual(['s1'])
-    expect(reopened.memo.inspect('Nova').memos).toHaveLength(1)
+    expect(reopened.memo.inspect('Nova', 's1').memos).toHaveLength(1)
   } finally {
     reopened.close()
   }
@@ -295,8 +295,8 @@ test('runtime IPC being.delete aborts an active owner turn, cleans stores and ke
     try {
       expect(reopened.list().map((item) => item.name)).toEqual(['Nova'])
       expect(reopened.sessions('River').list()).toEqual([])
-      expect(reopened.memo.inspect('River')).toEqual({ memos: [], activeCount: 0, doneCount: 0 })
-      expect(reopened.memo.inspect('Nova').memos).toHaveLength(1)
+      expect(reopened.memo.inspect('River', 's1')).toEqual({ memos: [], activeCount: 0, doneCount: 0 })
+      expect(reopened.memo.inspect('Nova', 's1').memos).toHaveLength(1)
     } finally {
       reopened.close()
     }
@@ -373,7 +373,7 @@ test('runtime IPC delete retires an active A2A channel turn and closes its guest
     const reopened = client.openLibrary(dir, {}, dir)
     try {
       expect(reopened.list().map((item) => item.name)).toEqual(['Nova'])
-      expect(reopened.memo.inspect('River').memos).toEqual([])
+      expect(reopened.memo.inspect('River', 's1').memos).toEqual([])
     } finally {
       reopened.close()
     }
@@ -449,8 +449,8 @@ test('runtime IPC delete cancels an active group wake, keeps unread group messag
     try {
       expect(reopened.list().map((item) => item.name)).toEqual(['Nova'])
       expect(reopened.sessions('River').list()).toEqual([])
-      expect(reopened.memo.inspect('River').memos).toEqual([])
-      expect(reopened.memo.inspect('Nova').memos).toHaveLength(1)
+      expect(reopened.memo.inspect('River', 's1').memos).toEqual([])
+      expect(reopened.memo.inspect('Nova', 's1').memos).toHaveLength(1)
     } finally {
       reopened.close()
     }

@@ -386,7 +386,7 @@ export function openBeing(
                     name: 'memo',
                     version: '1',
                     provide() {
-                      const active = memo.active(scope.id, 12).map((item) => memoLine(item))
+                      const active = memo.active(scope.id, session, 12).map((item) => memoLine(item))
                       return [
                         {
                           id: 'memo.policy',

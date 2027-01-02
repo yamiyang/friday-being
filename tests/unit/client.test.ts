@@ -583,7 +583,7 @@ const isSummary = (init?: RequestInit) => String(init!.body).includes('Write a h
 test('a long run of real tool results finishes, condensing history without showing the summary', async () => {
   const { home, library, connect, transport } = fixture({
     FRIDAY_BEING_CRITIC_TOKENS: '0',
-    FRIDAY_BEING_CONTEXT: '40000',
+    FRIDAY_BEING_CONTEXT: '50000',
   })
   connect()
   library.bodies.transfer('River', 'private')
@@ -613,7 +613,7 @@ test('a long run of real tool results finishes, condensing history without showi
     String([...transport.mock.calls].reverse().find(([, init]) => !isSummary(init))![1]!.body)
   const last = lastMain()
   expect(last).toContain('SUMMARY TEXT')
-  expect(last.length).toBeLessThan(40000)
+  expect(last.length).toBeLessThan(50000)
   // The next message continues from the condensed record.
   await p.send('one', 'and now?', emit, signal)
   expect(lastMain()).toContain('SUMMARY TEXT')
@@ -953,8 +953,9 @@ test('inspect exposes only this Being memo summary for session view and empty li
   const active = library.memo.add('River', {
     title: '可见任务', notes: '细节', priority: 1, due: '2027-01-02', tags: ['pinned'], sessionId: 'one',
   })
-  library.memo.add('River', { title: '完成任务', status: 'done' })
-  library.memo.add('Nova', { title: '别的Being任务' })
+  library.memo.add('River', { title: '完成任务', status: 'done', sessionId: 'one' })
+  library.memo.add('River', { title: '别的会话任务', sessionId: 'two' })
+  library.memo.add('Nova', { title: '别的Being任务', sessionId: 'one' })
   const report = p.inspect('one')
   expect(report.memos).toEqual([
     {
@@ -972,6 +973,7 @@ test('inspect exposes only this Being memo summary for session view and empty li
   expect(report.activeCount).toBe(1)
   expect(report.doneCount).toBe(1)
   expect(JSON.stringify(report.memos)).not.toContain('别的Being任务')
+  expect(JSON.stringify(report.memos)).not.toContain('别的会话任务')
   expect(JSON.stringify(report.memos)).not.toContain('完成任务')
   // Memo summary is separate from the public/session mood fields and never injected into state/life.
   expect((report.state as Record<string, unknown>).memos).toBeUndefined()

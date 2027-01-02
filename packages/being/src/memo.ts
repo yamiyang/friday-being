@@ -3,7 +3,9 @@ import { DatabaseSync } from 'node:sqlite'
 import type { ToolProvider } from '@kinyo/harness'
 
 export type MemoStatus = 'todo' | 'doing' | 'done' | 'archived'
-export type MemoErrorCode = 'INVALID_ARGUMENTS' | 'MEMO_TOO_LONG' | 'NOT_FOUND' | 'TOOL_FAILED'
+export type MemoScope = 'session' | 'being'
+export type MemoQueryScope = MemoScope | 'all'
+export type MemoErrorCode = 'INVALID_ARGUMENTS' | 'MEMO_TOO_LONG' | 'NOT_FOUND' | 'WRONG_SESSION' | 'TOOL_FAILED'
 export interface MemoFailureInfo {
   code: MemoErrorCode
   field: string
@@ -22,6 +24,7 @@ export class MemoFailure extends Error {
 export interface Memo {
   id: string
   being: string
+  scope: MemoScope
   title: string
   notes: string
   status: MemoStatus
@@ -37,6 +40,7 @@ export interface Memo {
 export interface MemoInput {
   title: string
   notes?: string
+  scope?: MemoScope
   status?: MemoStatus
   priority?: number
   due?: string | null
@@ -47,6 +51,7 @@ export interface MemoInput {
 export interface MemoPatch {
   title?: string
   notes?: string
+  scope?: MemoScope
   status?: MemoStatus
   priority?: number
   due?: string | null
@@ -58,6 +63,8 @@ export interface MemoQuery {
   status?: MemoStatus | 'active' | 'all'
   tag?: string
   limit?: number
+  scope?: MemoQueryScope
+  session?: string
 }
 
 const STATUSES: readonly MemoStatus[] = ['todo', 'doing', 'done', 'archived']
@@ -65,13 +72,16 @@ const DUE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\
 const MAX_MEMO_CHARS = 200
 const HINT_CHECK = 'Check the memo tool description for valid arguments.'
 const HINT_ID = 'Call memo.list or memo.search to get a valid memo id.'
+const HINT_SCOPE = 'Use scope "session" (default, only the current session) or scope "being" (shared across this Being\'s sessions).'
+const HINT_SESSION =
+  'Omit session_id or pass the current session. Use scope:"being" to share a memo across sessions; session_id cannot be cleared for a session-scope memo.'
 
 export const MEMO_POLICY = [
   'MEMO POLICY (HIGH PRIORITY — apply on every turn):',
   '0. Think in hardware terms: memo = 手头事情的最高频工作内存（RAM）— the high-frequency working memory for the tasks on your plate; memory = 长期事实/偏好的硬盘（storage）— slow, durable long-term storage. Do not use memory as scratch space, and do not write every task update or progress into memory.',
-  '1. Whenever the owner or a contact gives you a task, a long-running task, a commitment, or you are about to be interrupted, FIRST record it with memo.add (title + key notes, priority, due, session_id; tags can include pinned). Memo is alive and changes often: add/list/update/done frequently.',
-  '2. Before deciding what to do, especially when resuming, after a wake, or when unsure what is pending, call memo.list or memo.search BEFORE starting; do not rely on memory alone.',
-  '3. Update progress with memo.update/memo.done; archive or remove cancelled items with memo.archive/memo.remove; restore with memo.restore. Mark done when finished.',
+  '1. Whenever the owner or a contact gives you a task, a long-running task, a commitment, or you are about to be interrupted, FIRST record it with memo.add (title + key notes, priority, due; tags can include pinned). Memos are session-scoped by default (scope:"session", session_id = this session). Use scope:"being" ONLY for tasks explicitly shared across sessions or pinned long-term commitments; do not leak another session\'s memos into this one.',
+  '2. Before deciding what to do, especially when resuming, after a wake, or when unsure what is pending, call memo.list or memo.search BEFORE starting; do not rely on memory alone. list/search default to the current session; pass scope:"being" for global memos or scope:"all" for current session + global (never other sessions).',
+  '3. Update progress with memo.update/memo.done; archive or remove cancelled items with memo.archive/memo.remove; restore with memo.restore. Mark done when finished. Only memos of this session or being-global memos are visible/editable; cross-session access is rejected WRONG_SESSION. session_id:"" keeps the current session; use scope:"being" to share globally or clear session binding.',
   '4. Never duplicate an active memo for the same task; memo tools are free of owner approval and operate only on this Being\'s own memos.',
   '5. Memos are short-lived working commitments, not durable memories: do not copy them into memory.remember. Memory is the slow hard drive for long-term facts and preferences; memo is the fast RAM for current work.',
 ].join('\n')
@@ -86,6 +96,14 @@ function bad(
   extra: Partial<MemoFailureInfo> = {},
 ): never {
   fail({ code: 'INVALID_ARGUMENTS', field, reason, hint, ...extra })
+}
+function wrongSession(
+  field: string,
+  reason: string,
+  hint: string,
+  extra: Partial<MemoFailureInfo> = {},
+): never {
+  fail({ code: 'WRONG_SESSION', field, reason, hint, ...extra })
 }
 function countChars(value: string) {
   return [...value].length
@@ -147,6 +165,33 @@ function memoText(title: unknown, notes: unknown, required: boolean) {
     })
   }
   return { title: cleanedTitle, notes: cleanedNotes }
+}
+function validateScope(value: unknown, fallback: MemoScope = 'session'): MemoScope {
+  const scope = value ?? fallback
+  if (scope !== 'session' && scope !== 'being') {
+    bad('scope', `must be session or being (got ${String(scope)})`, HINT_SCOPE, {
+      received: String(scope),
+    })
+  }
+  return scope
+}
+function parseScopeArg(value: unknown, fallback?: MemoScope): MemoScope | undefined {
+  const raw = rawString(value, 'scope', false, HINT_SCOPE)
+  if (!raw) return fallback
+  if (raw !== 'session' && raw !== 'being') {
+    bad('scope', `must be session or being (got "${raw}")`, HINT_SCOPE, { received: raw })
+  }
+  return raw
+}
+function scopeFilterArg(value: unknown, fallback: MemoQueryScope = 'session'): MemoQueryScope {
+  const raw = rawString(value, 'scope', false, HINT_SCOPE)
+  if (!raw) return fallback
+  if (raw !== 'session' && raw !== 'being' && raw !== 'all') {
+    bad('scope', `must be session, being or all (got "${raw}")`, 'Use session (default), being (global only) or all (current session + being global).', {
+      received: raw,
+    })
+  }
+  return raw
 }
 function validateStatus(value: unknown): MemoStatus {
   const status = value ?? 'todo'
@@ -248,14 +293,14 @@ function validateList(value: unknown, max: number, field: string): string[] {
 function validateSession(value: unknown): string | null {
   if (value === undefined || value === null) return null
   if (typeof value !== 'string') {
-    bad('session_id', `must be a string (received ${typeof value})`, 'Use "" or "clear" to clear session_id, or omit it to keep it.', {
+    bad('session_id', `must be a string (received ${typeof value})`, HINT_SESSION, {
       received: typeof value,
     })
   }
   const session = value.trim()
   if (!session) return null
   if (session.length > 200) {
-    bad('session_id', `must be at most 200 characters (got ${session.length})`, 'Use a shorter session id, "" or "clear" to clear it.', {
+    bad('session_id', `must be at most 200 characters (got ${session.length})`, HINT_SESSION, {
       length: session.length,
       limit: 200,
       received: clip(session),
@@ -263,10 +308,37 @@ function validateSession(value: unknown): string | null {
   }
   return session
 }
+function needSession(value: unknown, field = 'session_id'): string {
+  const session = validateSession(value)
+  if (!session) {
+    bad(field, 'must not be empty for scope "session"', HINT_SESSION, { received: '' })
+  }
+  return session
+}
+function sessionValue(value: unknown, field = 'session_id'): string | null {
+  const session = validateSession(value)
+  if (!session) return null
+  if (session === 'clear') {
+    bad(field, 'cannot be cleared; use scope:"being" to share globally or omit session_id to keep the current session', HINT_SESSION, {
+      received: session,
+    })
+  }
+  return session
+}
+function checkCurrentSession(value: unknown, current: string, field = 'session_id'): string | null {
+  const explicit = sessionValue(value, field)
+  if (explicit && explicit !== current) {
+    wrongSession(field, `must match the current session; cross-session memo access is not allowed (got "${explicit}")`, HINT_SESSION, {
+      received: explicit,
+    })
+  }
+  return explicit
+}
 function rowMemo(row: Record<string, unknown>): Memo {
   return {
     id: String(row.id),
     being: String(row.being),
+    scope: String(row.scope) as MemoScope,
     title: String(row.title),
     notes: String(row.notes),
     status: String(row.status) as MemoStatus,
@@ -283,8 +355,8 @@ function rowMemo(row: Record<string, unknown>): Memo {
 export function memoLine(memo: Memo, max = MAX_MEMO_CHARS) {
   const pinned = memo.tags.includes('pinned') ? ' pinned' : ''
   const due = memo.due ? ` due:${memo.due}` : ''
-  const session = memo.session_id ? ` session:${memo.session_id}` : ''
-  const line = `memo:${memo.id} [${memo.status} p${memo.priority}${pinned}] ${memo.title}${due}${session}`
+  const global = memo.scope === 'being' ? ' [being]' : ''
+  const line = `memo:${memo.id}${global} [${memo.status} p${memo.priority}${pinned}] ${memo.title}${due}`
   const chars = [...line]
   return chars.length <= max ? line : chars.slice(0, Math.max(0, max - 1)).join('') + '…'
 }
@@ -293,12 +365,21 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
   const db = new DatabaseSync(file)
   db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;')
   db.exec(`CREATE TABLE IF NOT EXISTS memos(
-    id TEXT PRIMARY KEY, being TEXT NOT NULL, title TEXT NOT NULL, notes TEXT NOT NULL,
+    id TEXT PRIMARY KEY, being TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'session' CHECK(scope IN ('session','being')),
+    title TEXT NOT NULL, notes TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('todo','doing','done','archived')),
     priority INTEGER NOT NULL, due TEXT, tags TEXT NOT NULL, links TEXT NOT NULL,
     session_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     completed_at INTEGER) STRICT;
     CREATE INDEX IF NOT EXISTS memos_by_being ON memos(being,status,priority);`)
+  const columns = db.prepare('PRAGMA table_info(memos)').all() as { name: string }[]
+  if (!columns.some((column) => column.name === 'scope')) {
+    db.exec(`BEGIN;
+      ALTER TABLE memos ADD COLUMN scope TEXT NOT NULL DEFAULT 'session' CHECK(scope IN ('session','being'));
+      UPDATE memos SET scope='being', session_id=NULL WHERE session_id IS NULL OR trim(session_id)='';
+      COMMIT;`)
+  }
 
   function get(being: string, id: string): Memo | undefined {
     const row = db.prepare('SELECT * FROM memos WHERE being=? AND id=?').get(being, id) as
@@ -306,7 +387,7 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
       | undefined
     return row ? rowMemo(row) : undefined
   }
-  function mustGet(being: string, id: string): Memo {
+  function mustGet(being: string, id: string, session?: string): Memo {
     const memo = get(being, id)
     if (!memo) {
       fail({
@@ -317,22 +398,51 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
         hint: HINT_ID,
       })
     }
+    if (session !== undefined) {
+      if (!session) {
+        bad('session_id', 'must not be empty for session-scoped memo access', HINT_SESSION, { received: '' })
+      }
+      if (memo.scope === 'session' && memo.session_id !== session) {
+        wrongSession('id', `memo "${id}" belongs to another session; cross-session access is not allowed`, 'Only the owning session can read or change this memo. Use scope:"being" when creating a memo that should be shared across sessions.', {
+          id,
+        })
+      }
+    }
     return memo
   }
-  function query(being: string, status: NonNullable<MemoQuery['status']> = 'active'): Memo[] {
+  function scopeWhere(scope: MemoQueryScope, session: string | undefined) {
+    if (scope !== 'session' && scope !== 'being' && scope !== 'all') {
+      bad('scope', `must be session, being or all (got ${String(scope)})`, 'Use session (default), being (global only) or all (current session + being global).', {
+        received: String(scope),
+      })
+    }
+    if (scope === 'being') return { clause: "scope='being'", params: [] as string[] }
+    if (!session) {
+      bad('session_id', 'is required for session-scoped memo queries', HINT_SESSION, { received: '' })
+    }
+    if (scope === 'session') return { clause: "scope='session' AND session_id=?", params: [session] }
+    return { clause: "(scope='being' OR (scope='session' AND session_id=?))", params: [session] }
+  }
+  function query(
+    being: string,
+    status: NonNullable<MemoQuery['status']> = 'active',
+    scope: MemoQueryScope = 'session',
+    session?: string,
+  ): Memo[] {
     const wanted = status
     if (wanted !== 'active' && wanted !== 'all' && !STATUSES.includes(wanted)) {
       bad('status', `must be active, all, todo, doing, done or archived (got ${String(wanted)})`, 'Use active, all, todo, doing, done or archived.', {
         received: String(wanted),
       })
     }
+    const { clause, params } = scopeWhere(scope, session)
     const rows = db
       .prepare(
-        `SELECT * FROM memos WHERE being=? AND (? = 'all' OR (? = 'active' AND status IN ('todo','doing')) OR status = ?)
+        `SELECT * FROM memos WHERE being=? AND (? = 'all' OR (? = 'active' AND status IN ('todo','doing')) OR status = ?) AND ${clause}
          ORDER BY CASE WHEN tags LIKE '%"pinned"%' THEN 0 ELSE 1 END, priority ASC,
          CASE WHEN due IS NULL THEN 1 ELSE 0 END, due ASC, updated_at DESC, id ASC`,
       )
-      .all(being, wanted, wanted, wanted) as unknown as Record<string, unknown>[]
+      .all(being, wanted, wanted, wanted, ...params) as unknown as Record<string, unknown>[]
     return rows.map(rowMemo)
   }
   function bounded(limit: number | undefined) {
@@ -347,7 +457,7 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
   function list(being: string, options: MemoQuery = {}): Memo[] {
     const tag = optionalText(options.tag, 'tag', 32, 'Pass a short tag name, or "" for no tag filter.')
     const limit = bounded(options.limit)
-    const rows = query(being, options.status)
+    const rows = query(being, options.status, options.scope ?? 'session', options.session)
     const filtered = tag ? rows.filter((memo) => memo.tags.includes(tag)) : rows
     return filtered.slice(0, limit)
   }
@@ -355,7 +465,7 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     const queryText = optionalText(needle, 'query', 100, 'Pass a non-empty search query of at most 100 characters.')
     if (!queryText) bad('query', 'must not be empty', 'Pass a non-empty search query of at most 100 characters.', { received: needle })
     const limit = bounded(options.limit)
-    const rows = query(being, options.status ?? 'all')
+    const rows = query(being, options.status ?? 'all', options.scope ?? 'session', options.session)
     const words = queryText.toLowerCase().split(/\s+/u).filter(Boolean)
     const found = rows.filter((memo) => {
       const haystack = [memo.title, memo.notes, ...memo.tags, ...memo.links].join(' ').toLowerCase()
@@ -365,20 +475,22 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
   }
   function add(being: string, input: MemoInput): Memo {
     const { title, notes } = memoText(input.title, input.notes, true)
+    const scope = validateScope(input.scope)
     const status = validateStatus(input.status)
     const priority = validatePriority(input.priority)
     const due = validateDue(input.due)
     const tags = validateList(input.tags, 32, 'tags')
     const links = validateList(input.links, 512, 'links')
-    const session = validateSession(input.sessionId)
+    const session = scope === 'being' ? null : needSession(input.sessionId)
     const at = now()
     const id = randomUUID()
     db.prepare(
-      `INSERT INTO memos(id,being,title,notes,status,priority,due,tags,links,session_id,created_at,updated_at,completed_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO memos(id,being,scope,title,notes,status,priority,due,tags,links,session_id,created_at,updated_at,completed_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       id,
       being,
+      scope,
       title,
       notes,
       status,
@@ -393,8 +505,20 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     )
     return mustGet(being, id)
   }
-  function update(being: string, id: string, patch: MemoPatch): Memo {
-    const current = mustGet(being, id)
+  function update(being: string, id: string, patch: MemoPatch, session?: string): Memo {
+    const current = mustGet(being, id, session)
+    const scope = patch.scope === undefined ? current.scope : validateScope(patch.scope)
+    let sessionId: string | null
+    if (scope === 'being') sessionId = null
+    else {
+      const candidate =
+        patch.sessionId !== undefined
+          ? patch.sessionId
+          : current.scope === 'session'
+            ? current.session_id
+            : null
+      sessionId = needSession(candidate)
+    }
     const { title, notes } = memoText(
       patch.title === undefined ? current.title : patch.title,
       patch.notes === undefined ? current.notes : patch.notes,
@@ -405,12 +529,12 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     const due = patch.due === undefined ? current.due : validateDue(patch.due)
     const tags = patch.tags === undefined ? current.tags : validateList(patch.tags, 32, 'tags')
     const links = patch.links === undefined ? current.links : validateList(patch.links, 512, 'links')
-    const session = patch.sessionId === undefined ? current.session_id : validateSession(patch.sessionId)
     const completedAt = status === 'done' ? (current.status === 'done' ? current.completed_at : now()) : null
     db.prepare(
-      `UPDATE memos SET title=?,notes=?,status=?,priority=?,due=?,tags=?,links=?,session_id=?,updated_at=?,completed_at=?
+      `UPDATE memos SET scope=?,title=?,notes=?,status=?,priority=?,due=?,tags=?,links=?,session_id=?,updated_at=?,completed_at=?
        WHERE being=? AND id=?`,
     ).run(
+      scope,
       title,
       notes,
       status,
@@ -418,7 +542,7 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
       due,
       JSON.stringify(tags),
       JSON.stringify(links),
-      session,
+      sessionId,
       now(),
       completedAt,
       being,
@@ -426,8 +550,8 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     )
     return mustGet(being, id)
   }
-  function remove(being: string, id: string): Memo {
-    const memo = mustGet(being, id)
+  function remove(being: string, id: string, session?: string): Memo {
+    const memo = mustGet(being, id, session)
     db.prepare('DELETE FROM memos WHERE being=? AND id=?').run(being, id)
     return memo
   }
@@ -436,11 +560,35 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     const name = rawString(being, 'being', true)
     return Number(db.prepare('DELETE FROM memos WHERE being=?').run(name).changes)
   }
-  function inspect(being: string) {
+  function active(being: string, session: string, limit = 12): Memo[] {
+    return list(being, { status: 'active', limit, scope: 'all', session })
+  }
+  function activeForSessions(being: string, sessions: readonly string[], limit = 12): Memo[] {
+    const names = [...new Set(sessions.filter((session) => session.length > 0))]
+    if (!names.length) return []
+    const placeholders = names.map(() => '?').join(',')
+    const rows = db
+      .prepare(
+        `SELECT * FROM memos WHERE being=? AND status IN ('todo','doing')
+         AND (scope='being' OR (scope='session' AND session_id IN (${placeholders})))
+         ORDER BY CASE WHEN tags LIKE '%"pinned"%' THEN 0 ELSE 1 END, priority ASC,
+         CASE WHEN due IS NULL THEN 1 ELSE 0 END, due ASC, updated_at DESC, id ASC LIMIT ?`,
+      )
+      .all(being, ...names, limit) as unknown as Record<string, unknown>[]
+    return rows.map(rowMemo)
+  }
+  function inspect(being: string, session: string, limit = 12) {
     db.exec('BEGIN')
     try {
-      const memos = query(being, 'active')
-        .slice(0, 12)
+      const { clause, params } = scopeWhere('all', session)
+      const memos = db
+        .prepare(
+          `SELECT * FROM memos WHERE being=? AND status IN ('todo','doing') AND ${clause}
+           ORDER BY CASE WHEN tags LIKE '%"pinned"%' THEN 0 ELSE 1 END, priority ASC,
+           CASE WHEN due IS NULL THEN 1 ELSE 0 END, due ASC, updated_at DESC, id ASC LIMIT ?`,
+        )
+        .all(being, ...params, limit)
+        .map((row) => rowMemo(row as Record<string, unknown>))
         .map(({ id, title, notes, status, priority, due, tags, session_id, updated_at }) => ({
           id,
           title,
@@ -453,10 +601,14 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
           updated_at,
         }))
       const activeCount = Number(
-        (db.prepare("SELECT COUNT(*) AS n FROM memos WHERE being=? AND status IN ('todo','doing')").get(being) as { n: number }).n,
+        (db
+          .prepare(`SELECT COUNT(*) AS n FROM memos WHERE being=? AND status IN ('todo','doing') AND ${clause}`)
+          .get(being, ...params) as { n: number }).n,
       )
       const doneCount = Number(
-        (db.prepare("SELECT COUNT(*) AS n FROM memos WHERE being=? AND status='done'").get(being) as { n: number }).n,
+        (db
+          .prepare(`SELECT COUNT(*) AS n FROM memos WHERE being=? AND status='done' AND ${clause}`)
+          .get(being, ...params) as { n: number }).n,
       )
       return { memos, activeCount, doneCount }
     } finally {
@@ -471,12 +623,13 @@ export function openMemoStore(file: string, now: () => number = Date.now) {
     search,
     update,
     inspect,
+    active,
+    activeForSessions,
     deleteBeing,
-    done: (being: string, id: string) => update(being, id, { status: 'done' }),
-    archive: (being: string, id: string) => update(being, id, { status: 'archived' }),
-    restore: (being: string, id: string) => update(being, id, { status: 'todo' }),
+    done: (being: string, id: string, session?: string) => update(being, id, { status: 'done' }, session),
+    archive: (being: string, id: string, session?: string) => update(being, id, { status: 'archived' }, session),
+    restore: (being: string, id: string, session?: string) => update(being, id, { status: 'todo' }, session),
     remove,
-    active: (being: string, limit = 12) => list(being, { status: 'active', limit }),
     close: () => {
       if (closed) return
       closed = true
@@ -528,8 +681,8 @@ function parseLimitArg(value: unknown): number | undefined {
   return Number(raw)
 }
 function parseClearArg(value: unknown): Set<string> {
-  const allowed = ['notes', 'due', 'session_id', 'tags', 'links']
-  const hint = 'Use clear="notes,due,session_id,tags,links" or clear=\'["notes","due"]\'; allowed fields: notes, due, session_id, tags, links.'
+  const allowed = ['notes', 'due', 'tags', 'links']
+  const hint = 'Use clear="notes,due,tags,links" or clear=\'["notes","due"]\'; allowed fields: notes, due, tags, links. Use scope:"being" to share globally or clear session binding.'
   if (value === undefined || value === null) return new Set<string>()
   let items: unknown[]
   if (Array.isArray(value)) items = value
@@ -565,7 +718,7 @@ function parseClearArg(value: unknown): Set<string> {
   })
   const invalid = names.filter((item) => !allowed.includes(item))
   if (invalid.length) {
-    bad('clear', `unsupported fields ${JSON.stringify(invalid)}; allowed: notes, due, session_id, tags, links`, hint, {
+    bad('clear', `unsupported fields ${JSON.stringify(invalid)}; allowed: notes, due, tags, links`, hint, {
       received: invalid.join(','),
     })
   }
@@ -630,34 +783,37 @@ export function memoTools(
   trace?: (type: string, data: Record<string, unknown>) => void,
 ): ToolProvider {
   const emit = (type: string, memo: Memo) =>
-    trace?.(type, { id: memo.id, being: memo.being, title: memo.title, status: memo.status })
+    trace?.(type, { id: memo.id, being: memo.being, scope: memo.scope, title: memo.title, status: memo.status })
   const description =
-    'High-priority working memory: record tasks/long work/commitments with memo.add before starting or being interrupted; call memo.list on resume; update/done/archive/remove when finished; never rely on memory alone or duplicate active memos. Errors return JSON {ok:false,error:{code,field,message,hint,...}} with the exact field and reason.'
+    'High-priority working memory: record tasks/long work/commitments with memo.add before starting or being interrupted; call memo.list on resume; update/done/archive/remove when finished; never rely on memory alone or duplicate active memos. Memos are session-scoped by default; only scope:"being" memos are shared across this Being\'s sessions. Errors return JSON {ok:false,error:{code,field,message,hint,...}} with the exact field and reason.'
   return {
     name: 'memo',
-    version: '1',
+    version: '2',
     tools: [
       {
         name: 'memo.add',
         description:
           description +
-          ' Add a memo. Only title is required; omitted or empty optional fields use defaults (status=todo, priority=3, notes="", due/session_id empty, tags/links empty). status: todo/doing/done/archived; priority: 1 (highest)-5; due: YYYY-MM-DD or ISO; tags/links: comma-separated text or JSON array string; session_id empty uses the current session. Total title+notes must be <= 200 Unicode code points; overlong content returns MEMO_TOO_LONG.',
-        fields: ['title', 'notes', 'status', 'priority', 'due', 'tags', 'links', 'session_id'],
-        optional: ['title', 'notes', 'status', 'priority', 'due', 'tags', 'links', 'session_id'],
+          ' Add a memo. Only title is required; omitted or empty optional fields use defaults (scope="session", status=todo, priority=3, notes="", due/session_id empty, tags/links empty). scope: "session" (default; bound to the current tool session; session_id must be empty/current or omitted) or "being" (global across this Being\'s sessions; session_id is stored NULL; use only for explicitly shared/pinned long-term tasks). status: todo/doing/done/archived; priority: 1 (highest)-5; due: YYYY-MM-DD or ISO; tags/links: comma-separated text or JSON array string. Passing another session_id is rejected WRONG_SESSION. Total title+notes must be <= 200 Unicode code points; overlong content returns MEMO_TOO_LONG.',
+        fields: ['title', 'notes', 'scope', 'status', 'priority', 'due', 'tags', 'links', 'session_id'],
+        optional: ['title', 'notes', 'scope', 'status', 'priority', 'due', 'tags', 'links', 'session_id'],
         write: false,
         approval: false,
         execute(args, context) {
           return runTool('memo.add', () => {
-            const explicit = validateSession(args.session_id)
+            const current = context.scope.session
+            const scope = parseScopeArg(args.scope) ?? 'session'
+            checkCurrentSession(args.session_id, current)
             const memo = store.add(being, {
               title: args.title!,
               notes: args.notes,
+              scope,
               status: parseStatusArg(args.status) ?? 'todo',
               priority: parsePriorityArg(args.priority) ?? 3,
               due: validateDue(args.due),
               tags: parseListArg(args.tags, 'tags'),
               links: parseListArg(args.links, 'links'),
-              sessionId: explicit ?? context.scope.session,
+              sessionId: scope === 'session' ? current : null,
             })
             emit('memo.add', memo)
             return JSON.stringify(memo)
@@ -668,17 +824,21 @@ export function memoTools(
         name: 'memo.list',
         description:
           description +
-          ' List memos. status: active (default todo/doing), all, or todo/doing/done/archived; tag: optional tag filter; limit: 1-50 (default 20).',
-        fields: ['status', 'tag', 'limit'],
-        optional: ['status', 'tag', 'limit'],
+          ' List memos. Default scope="session" (only this session\'s session-scope memos); scope="being" lists only global being-scope memos; scope="all" lists this session + being global (never other sessions). status: active (default todo/doing), all, or todo/doing/done/archived; tag: optional tag filter; limit: 1-50 (default 20); session_id must be empty or the current session (other session ids rejected WRONG_SESSION).',
+        fields: ['status', 'tag', 'limit', 'scope', 'session_id'],
+        optional: ['status', 'tag', 'limit', 'scope', 'session_id'],
         write: false,
         approval: false,
-        execute(args) {
+        execute(args, context) {
           return runTool('memo.list', () => {
+            const current = context.scope.session
+            checkCurrentSession(args.session_id, current)
             const memos = store.list(being, {
               status: statusFilter(args.status, 'active'),
               tag: args.tag,
               limit: parseLimitArg(args.limit),
+              scope: scopeFilterArg(args.scope),
+              session: current,
             })
             return JSON.stringify({ count: memos.length, memos })
           })
@@ -686,32 +846,45 @@ export function memoTools(
       },
       {
         name: 'memo.get',
-        description: description + ' Get one memo by exact id.',
-        fields: ['id'],
-        optional: ['id'],
+        description: description + ' Get one memo by exact id. Only this session\'s memos or being-global memos are visible; another session\'s memo returns WRONG_SESSION. Optional session_id must be empty or the current session.',
+        fields: ['id', 'session_id'],
+        optional: ['id', 'session_id'],
         write: false,
         approval: false,
-        execute(args) {
-          return runTool('memo.get', () => JSON.stringify(store.mustGet(being, idValue(args.id))))
+        execute(args, context) {
+          return runTool('memo.get', () => {
+            const current = context.scope.session
+            checkCurrentSession(args.session_id, current)
+            return JSON.stringify(store.mustGet(being, idValue(args.id), current))
+          })
         },
       },
       {
         name: 'memo.update',
         description:
           description +
-          ' Update a memo by id. Only id is required; omit any other field to keep it unchanged. Empty-string/clear semantics: title="" is rejected (a memo must keep a non-empty title); notes="" clears notes; due="" or due="clear" clears due; session_id="" or session_id="clear" clears session_id; tags="" or tags="clear" or tags="[]" clears tags; links="" or links="clear" or links="[]" clears links; status="" keeps current status (invalid non-empty status rejected); priority="" keeps current priority (invalid non-empty priority rejected). clear is optional and accepts comma-separated names, a JSON array string, or a string[] (e.g. clear="notes,due" or clear=\'["notes","session_id","tags","links"]\') to clear those fields; allowed names: notes, due, session_id, tags, links. Examples: memo.update(id="...", notes="new SHA") updates only notes; memo.update(id="...", notes="") clears notes; memo.update(id="...", due="", session_id="", tags="", links="") clears them; memo.update(id="...", clear="notes,due") clears both. Total title+notes must be <= 200 Unicode code points; overlong content returns MEMO_TOO_LONG with field/length/limit.',
-        fields: ['id', 'title', 'notes', 'status', 'priority', 'due', 'tags', 'links', 'session_id', 'clear'],
-        optional: ['id', 'title', 'notes', 'status', 'priority', 'due', 'tags', 'links', 'session_id', 'clear'],
+          ' Update a memo by id. Only id is required; omit any other field to keep it unchanged. Only this session\'s memos or being-global memos can be changed; another session\'s memo returns WRONG_SESSION. scope is optional: omit to keep the memo\'s current scope; scope="being" explicitly promotes/shares it globally and clears session_id; scope="session" binds it to the current session (when moving a being memo to session, it becomes visible only in this session). session_id is bound to scope: empty/omitted keeps the current session_id; passing another session_id is rejected WRONG_SESSION; session_id cannot be cleared with "" or "clear" (use scope="being" to share globally). Empty-string/clear semantics: title="" is rejected; notes="" clears notes; due="" or "clear" clears due; tags="" or "clear" or "[]" clears tags; links="" or "clear" or "[]" clears links; status="" keeps current status (invalid non-empty rejected); priority="" keeps current priority (invalid non-empty rejected). clear accepts comma-separated names, a JSON array string, or string[] to clear notes, due, tags, links (session_id is not clearable; use scope="being"). Examples: memo.update(id="...", notes="new SHA") updates only notes; memo.update(id="...", notes="") clears notes; memo.update(id="...", scope="being") shares globally; memo.update(id="...", scope="session") binds to current session; memo.update(id="...", clear="notes,due") clears both. Total title+notes must be <= 200 Unicode code points; overlong returns MEMO_TOO_LONG with field/length/limit.',
+        fields: ['id', 'title', 'notes', 'scope', 'status', 'priority', 'due', 'tags', 'links', 'session_id', 'clear'],
+        optional: ['id', 'title', 'notes', 'scope', 'status', 'priority', 'due', 'tags', 'links', 'session_id', 'clear'],
         write: false,
         approval: false,
-        execute(args) {
+        execute(args, context) {
           return runTool('memo.update', () => {
+            const current = context.scope.session
             const id = idValue(args.id)
+            checkCurrentSession(args.session_id, current)
+            const scopeArg = parseScopeArg(args.scope)
             const clear = parseClearArg(args.clear)
             const patch: MemoPatch = {}
+            if (scopeArg === 'being') {
+              patch.scope = 'being'
+              patch.sessionId = null
+            } else if (scopeArg === 'session') {
+              patch.scope = 'session'
+              patch.sessionId = current
+            }
             if (clear.has('notes')) patch.notes = ''
             if (clear.has('due')) patch.due = null
-            if (clear.has('session_id')) patch.sessionId = null
             if (clear.has('tags')) patch.tags = []
             if (clear.has('links')) patch.links = []
             if (args.title !== undefined) {
@@ -737,11 +910,7 @@ export function memoTools(
             }
             if (args.tags !== undefined) patch.tags = parseListArg(args.tags, 'tags')
             if (args.links !== undefined) patch.links = parseListArg(args.links, 'links')
-            if (args.session_id !== undefined) {
-              const raw = rawString(args.session_id, 'session_id', false, 'Use "" or "clear" to clear session_id.')
-              patch.sessionId = raw === '' || raw === 'clear' ? null : validateSession(raw)
-            }
-            const memo = store.update(being, id, patch)
+            const memo = store.update(being, id, patch, current)
             emit('memo.update', memo)
             return JSON.stringify(memo)
           })
@@ -749,14 +918,16 @@ export function memoTools(
       },
       {
         name: 'memo.done',
-        description: description + ' Mark a memo done (sets completed_at).',
-        fields: ['id'],
-        optional: ['id'],
+        description: description + ' Mark a memo done (sets completed_at). Only this session\'s memo or a being-global memo can be changed; cross-session returns WRONG_SESSION.',
+        fields: ['id', 'session_id'],
+        optional: ['id', 'session_id'],
         write: false,
         approval: false,
-        execute(args) {
+        execute(args, context) {
           return runTool('memo.done', () => {
-            const memo = store.done(being, idValue(args.id))
+            const current = context.scope.session
+            checkCurrentSession(args.session_id, current)
+            const memo = store.done(being, idValue(args.id), current)
             emit('memo.done', memo)
             return JSON.stringify(memo)
           })
@@ -764,14 +935,16 @@ export function memoTools(
       },
       {
         name: 'memo.archive',
-        description: description + ' Archive a memo without deleting it.',
-        fields: ['id'],
-        optional: ['id'],
+        description: description + ' Archive a memo without deleting it. Only this session\'s memo or a being-global memo can be changed; cross-session returns WRONG_SESSION.',
+        fields: ['id', 'session_id'],
+        optional: ['id', 'session_id'],
         write: false,
         approval: false,
-        execute(args) {
+        execute(args, context) {
           return runTool('memo.archive', () => {
-            const memo = store.archive(being, idValue(args.id))
+            const current = context.scope.session
+            checkCurrentSession(args.session_id, current)
+            const memo = store.archive(being, idValue(args.id), current)
             emit('memo.archive', memo)
             return JSON.stringify(memo)
           })
@@ -779,14 +952,16 @@ export function memoTools(
       },
       {
         name: 'memo.restore',
-        description: description + ' Restore an archived or done memo to todo.',
-        fields: ['id'],
-        optional: ['id'],
+        description: description + ' Restore an archived or done memo to todo. Only this session\'s memo or a being-global memo can be changed; cross-session returns WRONG_SESSION.',
+        fields: ['id', 'session_id'],
+        optional: ['id', 'session_id'],
         write: false,
         approval: false,
-        execute(args) {
+        execute(args, context) {
           return runTool('memo.restore', () => {
-            const memo = store.restore(being, idValue(args.id))
+            const current = context.scope.session
+            checkCurrentSession(args.session_id, current)
+            const memo = store.restore(being, idValue(args.id), current)
             emit('memo.restore', memo)
             return JSON.stringify(memo)
           })
@@ -794,14 +969,16 @@ export function memoTools(
       },
       {
         name: 'memo.remove',
-        description: description + ' Permanently remove a memo by id.',
-        fields: ['id'],
-        optional: ['id'],
+        description: description + ' Permanently remove a memo by id. Only this session\'s memo or a being-global memo can be removed; cross-session returns WRONG_SESSION.',
+        fields: ['id', 'session_id'],
+        optional: ['id', 'session_id'],
         write: false,
         approval: false,
-        execute(args) {
+        execute(args, context) {
           return runTool('memo.remove', () => {
-            const memo = store.remove(being, idValue(args.id))
+            const current = context.scope.session
+            checkCurrentSession(args.session_id, current)
+            const memo = store.remove(being, idValue(args.id), current)
             emit('memo.remove', memo)
             return JSON.stringify({ removed: memo })
           })
@@ -811,18 +988,22 @@ export function memoTools(
         name: 'memo.search',
         description:
           description +
-          ' Search title, notes, tags and links. query is required (<=100 chars); status empty searches all; limit 1-50 (default 20).',
-        fields: ['query', 'status', 'limit'],
-        optional: ['query', 'status', 'limit'],
+          ' Search title, notes, tags and links. Default scope="session" (only this session); scope="being" searches global memos; scope="all" searches this session + being global (never other sessions). query is required (<=100 chars); status empty searches all; limit 1-50 (default 20); session_id must be empty or the current session.',
+        fields: ['query', 'status', 'limit', 'scope', 'session_id'],
+        optional: ['query', 'status', 'limit', 'scope', 'session_id'],
         write: false,
         approval: false,
-        execute(args) {
+        execute(args, context) {
           return runTool('memo.search', () => {
+            const current = context.scope.session
+            checkCurrentSession(args.session_id, current)
             const needle = optionalText(args.query, 'query', 100, 'Pass a non-empty search query of at most 100 characters.')
             if (!needle) bad('query', 'must not be empty', 'Pass a non-empty search query of at most 100 characters.', { received: String(args.query ?? '') })
             const memos = store.search(being, needle, {
               status: statusFilter(args.status, 'all'),
               limit: parseLimitArg(args.limit),
+              scope: scopeFilterArg(args.scope),
+              session: current,
             })
             return JSON.stringify({ count: memos.length, memos })
           })

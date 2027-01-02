@@ -386,7 +386,7 @@ function connectBeing(
      JOIN notes b ON b.space=d.space AND b.revision=d.b WHERE d.space=?`,
       )
       .all(space)
-    const memoView = memo!.inspect(identity.name)
+    const memoView = memo!.inspect(identity.name, session)
     return {
       at: Date.now(),
       state,
