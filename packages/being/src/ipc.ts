@@ -26,7 +26,15 @@ type Control =
   | { op: 'resolve'; task: TurnKey; note: string }
   | { op: 'forget'; name: string; session: string }
   | { op: 'sessions.list'; name: string }
-  | { op: 'sessions.read'; name: string; session: string }
+  | {
+      op: 'sessions.read'
+      name: string
+      session: string
+      view?: 'owner' | 'thread' | 'all'
+      threadId?: string
+    }
+  | { op: 'sessions.threads'; name: string; session: string }
+  | { op: 'sessions.threads.close'; name: string; session: string; threadId: string }
   | { op: 'sessions.stop'; name: string; session: string }
   | { op: 'sessions.interject'; name: string; session: string; text: string; to?: string }
   | { op: 'sessions.rename'; name: string; session: string; title: string }
@@ -49,6 +57,10 @@ type Response<T extends Control> = T extends { op: 'mailbox' }
               ? ReturnType<Runtime['sessions']['list']>
               : T extends { op: 'sessions.read' }
                 ? ReturnType<Runtime['sessions']['read']>
+                : T extends { op: 'sessions.threads' }
+                  ? ReturnType<Runtime['sessions']['threads']>
+                  : T extends { op: 'sessions.threads.close' }
+                    ? ReturnType<Runtime['sessions']['closeThread']>
                 : T extends { op: 'sessions.stop' }
                   ? boolean
                   : T extends { op: 'sessions.interject' }
@@ -108,7 +120,14 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
     case 'sessions.list':
       return rt.sessions.list(c.name)
     case 'sessions.read':
-      return rt.sessions.read(c.name, c.session)
+      return rt.sessions.read(c.name, c.session, {
+        ...(c.view ? { view: c.view } : {}),
+        ...(c.threadId ? { threadId: c.threadId } : {}),
+      })
+    case 'sessions.threads':
+      return rt.sessions.threads(c.name, c.session)
+    case 'sessions.threads.close':
+      return rt.sessions.closeThread(c.name, c.session, c.threadId)
     case 'sessions.stop':
       return rt.sessions.stop(c.name, c.session)
     case 'sessions.interject':
@@ -251,7 +270,21 @@ export function runtimeClient(home: string) {
     },
     sessions: {
       list: (name: string) => call({ op: 'sessions.list', name }),
-      read: (name: string, session: string) => call({ op: 'sessions.read', name, session }),
+      read: (
+        name: string,
+        session: string,
+        options?: { view?: 'owner' | 'thread' | 'all'; threadId?: string },
+      ) =>
+        call({
+          op: 'sessions.read',
+          name,
+          session,
+          ...(options?.view ? { view: options.view } : {}),
+          ...(options?.threadId ? { threadId: options.threadId } : {}),
+        }),
+      threads: (name: string, session: string) => call({ op: 'sessions.threads', name, session }),
+      closeThread: (name: string, session: string, threadId: string) =>
+        call({ op: 'sessions.threads.close', name, session, threadId }),
       stop: (name: string, session: string) => call({ op: 'sessions.stop', name, session }),
       interject: (name: string, session: string, text: string, to?: string) =>
         call({ op: 'sessions.interject', name, session, text, ...(to ? { to } : {}) }),

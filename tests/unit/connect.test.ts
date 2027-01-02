@@ -48,13 +48,13 @@ const tool = ({ name, args }: Call) =>
 const read = () => tool({ name: 'fs_read', args: { path: 'plan.txt' } })
 const write = () => tool({ name: 'fs_write', args: { path: 'out.txt', content: 'x' } })
 
-function setup(env: NodeJS.ProcessEnv = {}, defaults = false) {
+function setup(env: NodeJS.ProcessEnv = {}, defaults = false, sharedLane?: { tail: Promise<unknown> }) {
   const root = mkdtempSync(join(tmpdir(), 'being-connect-'))
   clean.push(() => rmSync(root, { recursive: true, force: true }))
   const cwd = join(root, 'project')
   mkdirSync(cwd)
   writeFileSync(join(cwd, 'plan.txt'), 'the plan')
-  const library = openLibrary(root, env, cwd, undefined, undefined, null)
+  const library = openLibrary(root, env, cwd, sharedLane, undefined, null)
   const transport = vi.fn<typeof fetch>()
   if (defaults) saveModelProfile(root, model)
   const being = defaults
@@ -187,7 +187,7 @@ test('the owner reaches contacts from the desktop after an approval', async () =
   await being.connect(options)
   expect(being.tools).toEqual(expect.arrayContaining(['contact.list', 'contact.send']))
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi', title: 'Hi' } }))
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi', title: 'Hi', purpose: 'Achieve the thread goal and report the result' } }))
     .mockResolvedValueOnce(text('Bob says hello'))
   const reply = await being.send(
     's',
@@ -209,7 +209,7 @@ test('the owner sees who gets a message and who else can read it', async () => {
   await being.connect({ ...options, contacts, channels: [...options.channels, web] })
   const notes: unknown[] = []
   for (const to of ['bob', 'eve', 'nobody']) {
-    transport.mockResolvedValueOnce(tool({ name: 'contact_send', args: { to, text: 'hi', title: 'Hi' } }))
+    transport.mockResolvedValueOnce(tool({ name: 'contact_send', args: { to, text: 'hi', title: 'Hi', purpose: 'Achieve the thread goal and report the result' } }))
     const emit = (event: Event) => {
       if (event.type !== 'approval') return
       notes.push(event.note)
@@ -230,7 +230,7 @@ test('only a message that may have been sent rules out another try', async () =>
   for (const [name, args, retry] of [
     ['contact_list', {}, true],
     ['contact_check', { to: 'bob', task: 't' }, true],
-    ['contact_send', { to: 'bob', text: 'hi', title: 'Hi' }, undefined],
+    ['contact_send', { to: 'bob', text: 'hi', title: 'Hi', purpose: 'Achieve the thread goal and report the result' }, undefined],
   ] as const) {
     transport.mockResolvedValueOnce(tool({ name, args })).mockRejectedValueOnce(Error('offline'))
     const allow = (event: Event) => {
@@ -348,7 +348,7 @@ test('a runtime turn uses the connected Being channel without giving the service
   const events: Event[] = []
   try {
     transport
-      .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi', title: 'Hi' } }))
+      .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'bob', text: 'hi', title: 'Hi', purpose: 'Achieve the thread goal and report the result' } }))
       .mockResolvedValueOnce(text('answered'))
     const reply = await runtime.send(
       { ...task, cwd, model, identity, message: 'say hi' },
@@ -446,7 +446,7 @@ test('the host may allow encrypted reports to a direct report without an approva
     outbound: (to) => (to === 'wire:bob' ? bob : undefined),
   })
   transport
-    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'wire:bob', text: 'hello', title: 'Hi' } }))
+    .mockResolvedValueOnce(tool({ name: 'contact_send', args: { to: 'wire:bob', text: 'hello', title: 'Hi', purpose: 'Achieve the thread goal and report the result' } }))
     .mockResolvedValueOnce(text('sent'))
   const events: Event[] = []
   const allow = AbortSignal.timeout(1000)
@@ -508,27 +508,36 @@ test('A2A messages reuse the local renamed title or the existing conversation ti
   }
   transport
     .mockResolvedValueOnce(
-      tool({ name: 'contact_send', args: { to: 'bob', text: 'hello there', title: 'Trip' } }),
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'hello there', title: 'Trip', purpose: 'Achieve the thread goal and report the result' } }),
     )
     .mockResolvedValueOnce(text('sent'))
   await being.send('s', 'greet bob', allow, never)
-  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Trip' })
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toMatchObject({
+    sessionTitle: 'Trip',
+    purpose: 'Achieve the thread goal and report the result',
+  })
   being.sessions.rename('s', 'Renamed')
   transport
     .mockResolvedValueOnce(
-      tool({ name: 'contact_send', args: { to: 'bob', text: 'again', title: '' } }),
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'again', title: '', purpose: 'Achieve the thread goal and report the result' } }),
     )
     .mockResolvedValueOnce(text('sent'))
   await being.send('s', 'again', allow, never)
-  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Renamed' })
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toMatchObject({
+    sessionTitle: 'Trip',
+    purpose: 'Achieve the thread goal and report the result',
+  })
   being.sessions.rename('s', 'Owner')
   transport
     .mockResolvedValueOnce(
-      tool({ name: 'contact_send', args: { to: 'bob', text: 'reuse', title: '' } }),
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'reuse', title: '', purpose: 'Achieve the thread goal and report the result' } }),
     )
     .mockResolvedValueOnce(text('sent'))
   await being.send('s', 'reuse', allow, never)
-  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toEqual({ sessionTitle: 'Renamed' })
+  expect(JSON.parse(calls.at(-1)!).params.message.metadata).toMatchObject({
+    sessionTitle: 'Trip',
+    purpose: 'Achieve the thread goal and report the result',
+  })
 })
 
 test('a new A2A conversation without a title is refused', async () => {
@@ -539,7 +548,7 @@ test('a new A2A conversation without a title is refused', async () => {
   }
   transport
     .mockResolvedValueOnce(
-      tool({ name: 'contact_send', args: { to: 'bob', text: 'first sentence', title: '' } }),
+      tool({ name: 'contact_send', args: { to: 'bob', text: 'first sentence', title: '', purpose: 'Achieve the thread goal and report the result' } }),
     )
     .mockResolvedValueOnce(text('no title'))
   const reply = await being.send('s', 'greet bob', allow, never)

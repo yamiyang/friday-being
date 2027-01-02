@@ -145,7 +145,16 @@ function tool(social: Awaited<ReturnType<typeof open>>['social'], name: string) 
   ) =>
     JSON.parse(
       await execute(
-        name === 'contact.send' && args.title === undefined ? { ...args, title: 'Topic' } : args,
+        name === 'contact.send'
+          ? {
+              ...args,
+              title: args.title === undefined ? 'Topic' : args.title,
+              purpose:
+                args.purpose === undefined
+                  ? 'Achieve the thread goal and report the result back'
+                  : args.purpose,
+            }
+          : args,
         {
         scope: {
           tenant: 't',
@@ -192,7 +201,10 @@ test('two Beings talk through their own tools and each keeps its private memory'
   const [alice, bob] = [being('alice'), being('bob')]
   const call = () => ({
     kind: 'tool' as const,
-    action: { name: 'contact.send', args: { to: 'bob', text: 'lunch?', title: 'Lunch' } },
+    action: {
+      name: 'contact.send',
+      args: { to: 'bob', text: 'lunch?', title: 'Lunch', purpose: 'Get lunch answer and report back' },
+    },
   })
   const asking = script(call, (input: ChatInput) => ({
     kind: 'text',
@@ -1390,19 +1402,30 @@ test('contact.send carries the local session title in A2A metadata', async () =>
     sessionTitle: () => 'Reused title',
   })
   const definition = social.tools.tools.find((item) => item.name === 'contact.send')!
-  expect(definition.fields).toEqual(['to', 'text', 'title'])
+  expect(definition.fields).toEqual(['to', 'text', 'title', 'purpose', 'thread_id', 'projection_id'])
   expect(definition.description).toContain('title')
-  expect(definition.description).toContain('never use the first message text')
+  expect(definition.description).toContain('purpose')
+  expect(definition.description).toContain('never the message text')
   const send = tool(social, 'contact.send')
   await send({ to: 'bob', text: 'hi', title: '' }, { session: 's' })
   await send({ to: 'bob', text: 'plan the trip', title: '' }, { session: 'other' })
   await send({ to: 'bob', text: 'hi', title: 'Explicit title' }, { session: 's' })
-  await expect(send({ to: 'bob', text: 'hi', title: ' ' }, { session: 's' })).rejects.toThrow(
-    'INVALID_ARGUMENTS',
-  )
-  expect(requests[0]!.params.message!.metadata).toEqual({ sessionTitle: 'Trip' })
-  expect(requests[1]!.params.message!.metadata).toEqual({ sessionTitle: 'Reused title' })
-  expect(requests[2]!.params.message!.metadata).toEqual({ sessionTitle: 'Explicit title' })
+  expect(await send({ to: 'bob', text: 'hi', title: ' ' }, { session: 's' })).toMatchObject({
+    ok: false,
+    error: { code: 'TITLE_REQUIRED', field: 'title' },
+  })
+  expect(requests[0]!.params.message!.metadata).toMatchObject({
+    sessionTitle: 'Reused title',
+    purpose: 'Achieve the thread goal and report the result back',
+  })
+  expect(requests[1]!.params.message!.metadata).toMatchObject({
+    sessionTitle: 'Reused title',
+    purpose: 'Achieve the thread goal and report the result back',
+  })
+  expect(requests[2]!.params.message!.metadata).toMatchObject({
+    sessionTitle: 'Explicit title',
+    purpose: 'Achieve the thread goal and report the result back',
+  })
 })
 
 test('an accept failure rejects the inbound task before any turn runs', async () => {
@@ -1436,9 +1459,10 @@ test('contact.send refuses a new A2A conversation without a title', async () => 
   const { channel, requests } = remote(completed)
   const { social } = await open(wire(), 'me', [person('bob')], { channels: [channel] })
   const send = tool(social, 'contact.send')
-  await expect(send({ to: 'bob', text: 'first sentence', title: '' })).rejects.toThrow(
-    'INVALID_ARGUMENTS',
-  )
+  expect(await send({ to: 'bob', text: 'first sentence', title: '' })).toMatchObject({
+    ok: false,
+    error: { code: 'TITLE_REQUIRED', field: 'title' },
+  })
   expect(requests).toEqual([])
 })
 
@@ -1557,10 +1581,12 @@ test('contact.send splits long messages into bounded A2A chunks with metadata', 
   expect(requests[0]!.params.message.messageId).not.toBe(requests[1]!.params.message.messageId)
   expect(requests[0]!.params.message.metadata).toEqual({
     sessionTitle: 'Topic',
+    purpose: 'Achieve the thread goal and report the result back',
     chunk: { id: expect.any(String), index: 0, total: 2 },
   })
   expect(requests[1]!.params.message.metadata).toEqual({
     sessionTitle: 'Topic',
+    purpose: 'Achieve the thread goal and report the result back',
     chunk: { id: requests[0]!.params.message.metadata.chunk.id, index: 1, total: 2 },
   })
   expect(requests[1]!.params.message.contextId).toBe(requests[0]!.params.message.contextId)
@@ -1929,4 +1955,461 @@ test('contact.send long messages mark combined replies truncated', async () => {
   const reply = await tool(social, 'contact.send')({ to: 'bob', text: 'x'.repeat(5000) })
   expect(reply).toMatchObject({ status: 'completed', truncated: true })
   expect(reply.text).toHaveLength(8192)
+})
+
+test('contact.send requires title and purpose, reuses threads and manages thread purpose/close/list', async () => {
+  const completed = [
+    {
+      task: {
+        id: 't',
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: 'a', parts: [{ text: 'ok' }] }],
+      },
+    },
+  ]
+  const { channel, requests } = remote(...Array.from({ length: 8 }, () => completed))
+  const threads = new Map<string, any>()
+  let sequence = 0
+  let context = { depth: 0, chain: [] as string[] }
+  const sent = vi.fn()
+  const threadReply = vi.fn()
+  const threadFor = (session: string, peer: Person, threadId?: string) => {
+    if (threadId) {
+      const found = threads.get(threadId)
+      return found && found.session === session && found.peer_id === peer.id ? found : undefined
+    }
+    return [...threads.values()]
+      .filter((t) => t.session === session && t.peer_id === peer.id && t.status !== 'closed')
+      .at(-1)
+  }
+  const threadCreate = (session: string, { peer, title, purpose }: any) => {
+    const thread = {
+      thread_id: 'thread:' + ++sequence,
+      session,
+      peer_id: peer.id,
+      peer_name: peer.name,
+      title,
+      purpose,
+      origin_session_id: session,
+      origin_participants: [],
+      origin_last_message: '',
+      origin_actor: { kind: 'agent' as const, id: 'me', name: 'me', principalId: 'owner' },
+      origin_being: 'me',
+      report_to: session,
+      parent_session_id: session,
+      depth: context.depth + 1,
+      chain: [...context.chain, 'me'],
+      status: 'open',
+      created_at: 1,
+      updated_at: 1,
+    }
+    threads.set(thread.thread_id, thread)
+    return thread as any
+  }
+  const threadUpdate = (session: string, threadId: string, patch: any) => {
+    const thread = threads.get(threadId)
+    if (!thread || thread.session !== session) throw Error('NOT_FOUND')
+    Object.assign(thread, patch)
+    return thread
+  }
+  const threadClose = (session: string, threadId: string) => {
+    const thread = threads.get(threadId)
+    if (!thread || thread.session !== session) throw Error('NOT_FOUND')
+    thread.status = 'closed'
+    return thread
+  }
+  const threadList = (session: string) => [...threads.values()].filter((t) => t.session === session)
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    threadFor,
+    threadCreate,
+    threadUpdate,
+    threadClose,
+    threadList,
+    threadContext: () => context,
+    sent,
+    threadReply,
+  })
+  const send = tool(social, 'contact.send')
+  expect(await send({ to: 'bob', text: 'hi', title: '', purpose: 'Report the result' })).toMatchObject({
+    ok: false,
+    error: { code: 'TITLE_REQUIRED', field: 'title' },
+  })
+  expect(await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: '' })).toMatchObject({
+    ok: false,
+    error: { code: 'PURPOSE_REQUIRED', field: 'purpose' },
+  })
+  expect(await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: '   ' })).toMatchObject({
+    ok: false,
+    error: { code: 'PURPOSE_REQUIRED', field: 'purpose' },
+  })
+  expect(await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: 'ok\0' })).toMatchObject({
+    ok: false,
+    error: { code: 'PURPOSE_REQUIRED', field: 'purpose' },
+  })
+  expect(await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: 'Trip' })).toMatchObject({
+    ok: false,
+    error: { code: 'PURPOSE_REQUIRED', field: 'purpose' },
+  })
+  expect(
+    await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: 'x'.repeat(201) }),
+  ).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENTS', field: 'purpose' } })
+  expect(
+    await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: 'Valid purpose', thread_id: 'x'.repeat(129) }),
+  ).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENTS', field: 'thread_id' } })
+  expect(
+    await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: 'Valid purpose', projection_id: 'x'.repeat(129) }),
+  ).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENTS', field: 'projection_id' } })
+  expect(await tool(social, 'contact.sessions')({ to: 'Nobody' })).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND' },
+  })
+  expect(await tool(social, 'contact.sessions')({ to: 'bob' })).toEqual({ ok: true, sessions: [] })
+  expect(
+    await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: 'Valid purpose', thread_id: 'missing' }),
+  ).toMatchObject({ ok: false, error: { code: 'NOT_FOUND', field: 'thread_id' } })
+  const first = await send({ to: 'bob', text: 'hi', title: 'Trip', purpose: 'Plan the trip and report back' })
+  expect(first).toMatchObject({
+    status: 'completed',
+    thread_id: 'thread:1',
+    purpose: 'Plan the trip and report back',
+  })
+  expect(requests[0]!.params.message!.metadata).toMatchObject({
+    sessionTitle: 'Trip',
+    purpose: 'Plan the trip and report back',
+    thread_id: 'thread:1',
+    parent_session_id: 's',
+    origin_being: 'me',
+    report_to: 's',
+    depth: 1,
+    chain: ['me'],
+  })
+  expect(sent).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'bob' }),
+    expect.any(String),
+    'Trip',
+    'hi',
+    expect.objectContaining({ thread: expect.objectContaining({ thread_id: 'thread:1' }), purpose: 'Plan the trip and report back' }),
+  )
+  expect(threadReply).toHaveBeenCalledWith(
+    expect.objectContaining({ thread_id: 'thread:1' }),
+    expect.objectContaining({ id: 'bob' }),
+    'ok',
+    { taskId: 't', late: false },
+  )
+  const reused = await send({ to: 'bob', text: 'again', title: '', purpose: '' })
+  expect(reused).toMatchObject({ thread_id: 'thread:1', purpose: 'Plan the trip and report back' })
+  expect(requests[1]!.params.message!.metadata).toMatchObject({ sessionTitle: 'Trip', thread_id: 'thread:1' })
+  const same = await send({ to: 'bob', text: 'same', title: 'Trip', purpose: 'Plan the trip and report back' })
+  expect(same).toMatchObject({ thread_id: 'thread:1' })
+  const parallel = await send({ to: 'bob', text: 'parallel', title: 'Parallel', purpose: 'Parallel purpose', thread_id: 'new' })
+  expect(parallel).toMatchObject({ thread_id: 'thread:2', purpose: 'Parallel purpose' })
+
+  const setPurpose = tool(social, 'contact.setPurpose')
+  expect(await setPurpose({ to: 'Nobody', purpose: 'Valid purpose' })).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } })
+  expect(await setPurpose({ to: 'bob' })).toMatchObject({ ok: false, error: { code: 'PURPOSE_REQUIRED' } })
+  expect(await setPurpose({ to: 'bob', purpose: '' })).toMatchObject({ ok: false, error: { code: 'PURPOSE_REQUIRED' } })
+  expect(await setPurpose({ to: 'bob', purpose: 'Trip', thread_id: 'thread:1' })).toMatchObject({
+    ok: false,
+    error: { code: 'PURPOSE_REQUIRED' },
+  })
+  expect(await setPurpose({ to: 'bob', purpose: 'x'.repeat(201) })).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENTS' },
+  })
+  expect(await setPurpose({ to: 'bob', purpose: 'Updated purpose', thread_id: 'missing' })).toMatchObject({
+    ok: false,
+    error: { code: 'NOT_FOUND' },
+  })
+  expect(await setPurpose({ to: 'bob', purpose: 'Updated purpose and report', thread_id: 'thread:1' })).toEqual({
+    ok: true,
+    thread_id: 'thread:1',
+    purpose: 'Updated purpose and report',
+  })
+  expect(await tool(social, 'thread.list')({})).toMatchObject({
+    threads: expect.arrayContaining([
+      expect.objectContaining({ thread_id: 'thread:1', purpose: 'Updated purpose and report' }),
+    ]),
+  })
+  threads.get('thread:1').task_id = 'task-1'
+  threads.get('thread:1').last_message = 'last message'
+  expect(await tool(social, 'thread.list')({})).toMatchObject({
+    threads: expect.arrayContaining([
+      expect.objectContaining({ thread_id: 'thread:1', task_id: 'task-1', last_message: 'last message' }),
+    ]),
+  })
+  const close = tool(social, 'thread.close')
+  expect(await close({})).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENTS' } })
+  expect(await close({ thread_id: '' })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENTS' } })
+  expect(await close({ thread_id: 'missing' })).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } })
+  expect(await close({ thread_id: 'thread:1' })).toEqual({ ok: true, thread_id: 'thread:1', status: 'closed' })
+
+  context = { depth: 3, chain: [] }
+  expect(await send({ to: 'bob', text: 'deep', title: 'Deep', purpose: 'Too deep to delegate', thread_id: 'new' })).toMatchObject({
+    ok: false,
+    error: { code: 'A2A_DEPTH_LIMIT' },
+  })
+  context = { depth: 0, chain: ['bob'] }
+  expect(await send({ to: 'bob', text: 'loop', title: 'Loop', purpose: 'Cycle back to bob', thread_id: 'new' })).toMatchObject({
+    ok: false,
+    error: { code: 'A2A_CYCLE' },
+  })
+  context = { depth: 0, chain: [] }
+  for (let index = 0; index < 16; index++)
+    threads.set('full:' + index, { ...threads.get('thread:1'), thread_id: 'full:' + index, session: 'full' })
+  // list returns all threads in session; fill current session to the limit
+  for (let index = 0; index < 16; index++)
+    threads.set('limit:' + index, { ...threads.get('thread:1'), thread_id: 'limit:' + index, session: 's', status: 'closed' })
+  expect(await send({ to: 'bob', text: 'many', title: 'Many', purpose: 'One thread too many', thread_id: 'new' })).toMatchObject({
+    ok: false,
+    error: { code: 'THREAD_LIMIT' },
+  })
+})
+
+test('contact.send watches a working thread task and delivers a late peer reply', async () => {
+  const requests: any[] = []
+  let gets = 0
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      requests.push(request)
+      if (request.method === 'SendStreamingMessage') {
+        yield JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { task: { id: 't1', status: { state: 'TASK_STATE_WORKING' } } },
+        })
+        return
+      }
+      gets++
+      const task = {
+        id: 't1',
+        status: { state: gets === 1 ? 'TASK_STATE_WORKING' : 'TASK_STATE_COMPLETED' },
+        artifacts:
+          gets === 1
+            ? []
+            : [{ artifactId: 'a', parts: [{ text: 'late answer' }, { data: { ignored: true } }] }],
+      }
+      yield JSON.stringify({ jsonrpc: '2.0', id: request.id, result: task })
+    },
+  }
+  const threads = new Map<string, any>()
+  const threadReply = vi.fn()
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    latePollMs: 5,
+    threadFor: (session, peer) =>
+      [...threads.values()].find((t) => t.session === session && t.peer_id === peer.id),
+    threadCreate: (session, { peer, title, purpose }) => {
+      const thread = {
+        thread_id: 'thread:late', session, peer_id: peer.id, peer_name: peer.name, title, purpose,
+        origin_session_id: session, origin_participants: [], origin_last_message: '',
+        origin_actor: { kind: 'agent', id: 'me', name: 'me', principalId: 'owner' },
+        origin_being: 'me', report_to: session, parent_session_id: session, depth: 1, chain: ['me'],
+        status: 'open', created_at: 1, updated_at: 1,
+      }
+      threads.set(thread.thread_id, thread)
+      return thread as any
+    },
+    threadUpdate: (_, id, patch) => Object.assign(threads.get(id), patch),
+    threadReply,
+  })
+  const reply = await tool(social, 'contact.send')({
+    to: 'bob', text: 'hi', title: 'Late', purpose: 'Get a late reply and report back',
+  })
+  expect(reply).toMatchObject({ status: 'working', task: 't1' })
+  await vi.waitFor(() =>
+    expect(threadReply).toHaveBeenCalledWith(
+      expect.objectContaining({ thread_id: 'thread:late' }),
+      expect.objectContaining({ id: 'bob' }),
+      'late answer',
+      { taskId: 't1', late: true },
+    ),
+  )
+  await social.close()
+})
+
+
+test('social thread helpers work without optional callbacks and fall back to legacy title/purpose', async () => {
+  const completed = [
+    {
+      task: { id: 't', status: { state: 'TASK_STATE_COMPLETED' }, artifacts: [{ artifactId: 'a', parts: [{ text: 'ok' }] }] },
+    },
+  ]
+  const { channel } = remote(...Array.from({ length: 4 }, () => completed))
+  const minimalThread: any = {
+    thread_id: 'thread:min', session: 's', peer_id: 'bob', peer_name: 'bob', title: 'Min', purpose: 'Min purpose',
+    origin_session_id: 's', origin_participants: [], origin_last_message: '',
+    origin_actor: { kind: 'agent', id: 'me', name: 'me', principalId: 'owner' },
+    status: 'open', created_at: 1, updated_at: 1, depth: 1, chain: [],
+  }
+  let created = false
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    threadFor: (session, peer) => (session === 's' && peer.id === 'bob' ? minimalThread : undefined),
+    threadCreate: () => {
+      created = true
+      return minimalThread
+    },
+  })
+  const send = tool(social, 'contact.send')
+  const first = await send({ to: 'bob', text: 'hi', title: 'T', purpose: 'P' })
+  expect(first).toMatchObject({ status: 'completed', thread_id: 'thread:min' })
+  expect(created).toBe(true)
+  // threadUpdate is absent: update branch returns the raw thread, and thread.list/close have no callbacks.
+  expect(await tool(social, 'contact.setPurpose')({ to: 'bob', purpose: 'Updated purpose' })).toEqual({
+    ok: true,
+    thread_id: 'thread:min',
+    purpose: 'Updated purpose',
+  })
+  expect(await tool(social, 'thread.list')({})).toEqual({ threads: [] })
+  expect(await tool(social, 'thread.close')({ thread_id: 'thread:min' })).toEqual({
+    ok: true,
+    thread_id: 'thread:min',
+    status: 'closed',
+  })
+  await social.close()
+
+  // threadContext without threadList skips the thread budget check.
+  const noList = remote(completed)
+  const { social: noListSocial } = await open(wire(), 'me', [person('bob')], {
+    channels: [noList.channel],
+    threadContext: () => ({ depth: 0, chain: [] }),
+    threadCreate: () => minimalThread,
+  })
+  expect(
+    await tool(noListSocial, 'contact.send')({ to: 'bob', text: 'hi', title: 'NoList', purpose: 'No list outcome' }),
+  ).toMatchObject({ status: 'completed', thread_id: 'thread:min' })
+  await noListSocial.close()
+
+  const fallback = remote(completed)
+  const { social: legacy } = await open(wire(), 'me', [person('bob')], {
+    channels: [fallback.channel],
+    sessionTitle: () => 'Legacy',
+    sessionPurpose: () => 'x'.repeat(201),
+  })
+  expect(await tool(legacy, 'contact.send')({ to: 'bob', text: 'hi', title: '', purpose: '' })).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENTS', field: 'purpose' },
+  })
+  await legacy.close()
+})
+
+test('local peers may forward A2A to local peers without host review, but not to remote or missing targets', async () => {
+  const net = wire()
+  const review = vi.fn(async () => false)
+  const answers: unknown[] = []
+  const local = person('local', { local: true })
+  const target = person('target', { local: true })
+  const remotePerson = person('remote')
+  const respond: SocialOptions['respond'] = async (_, access) => {
+    const action = (to?: string) =>
+      ({ name: 'contact.send', args: to === undefined ? {} : { to, text: 'x' } }) as any
+    for (const item of [action('target'), action('remote'), action('missing'), action()])
+      answers.push(await access.review!(item, never))
+    answers.push(await access.review!({ name: 'plugin.run', args: {} }, never))
+    return done()
+  }
+  await open(net, 'me', [local, target, remotePerson], { respond, review })
+  await net.client('local', 'me').send(say('go'))
+  expect(answers).toEqual([true, false, false, false, false])
+  expect(review).toHaveBeenCalledTimes(4)
+})
+
+test('late watch deduplicates task ids and ignores completed tasks without artifacts', async () => {
+  let gets = 0
+  const requests: any[] = []
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body) {
+      const request = JSON.parse(body)
+      requests.push(request)
+      if (request.method === 'SendStreamingMessage') {
+        yield JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { task: { id: 't1', status: { state: 'TASK_STATE_WORKING' } } },
+        })
+        return
+      }
+      gets++
+      yield JSON.stringify({
+        jsonrpc: '2.0',
+        id: request.id,
+        result: {
+          id: 't1',
+          status: { state: gets === 1 ? 'TASK_STATE_WORKING' : 'TASK_STATE_COMPLETED' },
+        },
+      })
+    },
+  }
+  const threadReply = vi.fn()
+  const thread: any = {
+    thread_id: 'thread:no-artifact', session: 's', peer_id: 'bob', peer_name: 'bob', title: 'T', purpose: 'P',
+    origin_session_id: 's', origin_participants: [], origin_last_message: '',
+    origin_actor: { kind: 'agent', id: 'me', name: 'me', principalId: 'owner' }, origin_being: 'me',
+    report_to: 's', parent_session_id: 's', depth: 1, chain: ['me'], status: 'open', created_at: 1, updated_at: 1,
+  }
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    threadFor: () => thread,
+    threadReply,
+  })
+  const send = tool(social, 'contact.send')
+  expect(await send({ to: 'bob', text: 'one', title: 'T', purpose: 'P' })).toMatchObject({ status: 'working', task: 't1' })
+  expect(await send({ to: 'bob', text: 'two', title: 'T', purpose: 'P' })).toMatchObject({ status: 'working', task: 't1' })
+  await vi.waitFor(() => expect(gets).toBeGreaterThanOrEqual(2))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  expect(threadReply).not.toHaveBeenCalled()
+  await social.close()
+})
+
+
+test('late watch stops rescheduling when the connection closes during a poll', async () => {
+  let gets = 0
+  const channel: Channel = {
+    name: 'wire',
+    endToEnd: true,
+    start: () => () => {},
+    async *call(_, body, signal) {
+      const request = JSON.parse(body)
+      if (request.method === 'SendStreamingMessage') {
+        yield JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { task: { id: 't1', status: { state: 'TASK_STATE_WORKING' } } },
+        })
+        return
+      }
+      gets++
+      await new Promise((_, reject) =>
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      )
+    },
+  }
+  const thread: any = {
+    thread_id: 'thread:closing', session: 's', peer_id: 'bob', peer_name: 'bob', title: 'T', purpose: 'P',
+    origin_session_id: 's', origin_participants: [], origin_last_message: '',
+    origin_actor: { kind: 'agent', id: 'me', name: 'me', principalId: 'owner' }, origin_being: 'me',
+    report_to: 's', parent_session_id: 's', depth: 1, chain: ['me'], status: 'open', created_at: 1, updated_at: 1,
+  }
+  const threadReply = vi.fn()
+  const { social } = await open(wire(), 'me', [person('bob')], {
+    channels: [channel],
+    latePollMs: 1,
+    threadFor: () => thread,
+    threadReply,
+  })
+  expect(
+    await tool(social, 'contact.send')({ to: 'bob', text: 'hi', title: 'T', purpose: 'P' }),
+  ).toMatchObject({ status: 'working', task: 't1' })
+  await vi.waitFor(() => expect(gets).toBeGreaterThanOrEqual(1))
+  await social.close()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(threadReply).not.toHaveBeenCalled()
 })

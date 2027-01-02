@@ -64,6 +64,7 @@ test('sessions store summaries and normalized messages, with unread reset on rea
     senderKind: 'human',
     role: 'user',
     text: 'hello',
+    visibility: 'owner',
     at: expect.any(Number),
   })
   expect(assistant.parts).toEqual([{ text: 'hi' }])

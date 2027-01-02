@@ -59,7 +59,7 @@ const faults = [
   ['social', 'if (count >= MAX_OPEN)', 'if (false)'],
   ['social', 'if (reached === action.args.to)', 'if (true)'],
   ['social', 'if (owner === undefined) {', 'if (true) {'],
-  ['social', "contact.owner ? 'owner' : 'peer'", "'owner'"],
+  ['social', "contact.owner || canonicalThread ? 'owner' : 'peer'", "'owner'"],
   ['social', 'tools: [tools],', 'tools: [],'],
   ['social', '<= peerTurnsPerDay', '<= Infinity'],
   ['social', 'if (!known(principal))', 'if (false)'],
