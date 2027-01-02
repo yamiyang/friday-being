@@ -32,6 +32,7 @@ type Control =
   | { op: 'sessions.rename'; name: string; session: string; title: string }
   | { op: 'lifecycle.status'; name?: string }
   | { op: 'lifecycle.focus'; name: string }
+  | { op: 'being.delete'; name: string }
 type Response<T extends Control> = T extends { op: 'mailbox' }
   ? Awaited<ReturnType<Runtime['channels']['mailbox']>>
   : T extends ChannelSync
@@ -58,7 +59,9 @@ type Response<T extends Control> = T extends { op: 'mailbox' }
                         ? ReturnType<Runtime['lifecycleStatus']>
                         : T extends { op: 'lifecycle.focus' }
                           ? ReturnType<Runtime['lifecycleFocus']>
-                          : boolean
+                          : T extends { op: 'being.delete' }
+                            ? Awaited<ReturnType<Runtime['deleteBeing']>>
+                            : boolean
 const protocol = 'being/1'
 const MAX_FRAME = 2 ** 24
 function path(home: string) {
@@ -116,6 +119,8 @@ function dispatch(rt: Runtime, request: string, shutdown: () => void) {
       return rt.lifecycleStatus(c.name)
     case 'lifecycle.focus':
       return rt.lifecycleFocus(c.name)
+    case 'being.delete':
+      return rt.deleteBeing(c.name)
     default:
       throw Error('BAD_REQUEST')
   }
@@ -240,6 +245,9 @@ export function runtimeClient(home: string) {
     lifecycle: {
       status: (name?: string) => call({ op: 'lifecycle.status', ...(name ? { name } : {}) }),
       focus: (name: string) => call({ op: 'lifecycle.focus', name }),
+    },
+    being: {
+      delete: (name: string) => call({ op: 'being.delete', name }),
     },
     sessions: {
       list: (name: string) => call({ op: 'sessions.list', name }),

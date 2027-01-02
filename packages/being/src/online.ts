@@ -129,6 +129,12 @@ export function online(
     available: !!adapter,
     busy: () => [...links.values()].some((link) => link.actor.receiving),
     receiving: (name: string) => links.get(name)?.actor.receiving,
+    async retire(name: string) {
+      const link = links.get(name)
+      if (!link) return
+      links.delete(name)
+      await link.close()
+    },
     relay: (path: string) => plugin().relay(path),
     sync(update: ChannelSync) {
       const result = tail.then(() => sync(update))

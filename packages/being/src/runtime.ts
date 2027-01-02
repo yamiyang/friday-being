@@ -30,6 +30,7 @@ import {
 import type { Memo } from './memo.js'
 import { createWake, openFocus, type PendingItem } from './focus.js'
 import { auxiliaryModel, modelConfig } from './model.js'
+import { deleteBeingData, type DeleteSummary } from './deletion.js'
 
 export interface TurnKey {
   name: string
@@ -195,6 +196,7 @@ export function runtimeFactory(library: typeof openLibrary) {
     const groupToken = env.FRIDAY_BEING_GROUP_BRIDGE_TOKEN
     const groupBridges = new Map<string, GroupBridge>()
     const backoffs = new Map<string, { until: number; failures: number }>()
+    const deleting = new Set<string>()
     const sessionIdOf = (group: string) => 'group:' + group
     // Async reviews can outlive their turn. Attribute requests to the originating
     // turn even if a new submission has since occupied this individual's lane.
@@ -218,6 +220,7 @@ export function runtimeFactory(library: typeof openLibrary) {
       const done = actor.drain().finally(store.close)
       retirements.add(done)
       void done.then(() => retirements.delete(done))
+      return done
     }
     const lanes = new Map<string, { tail: Promise<unknown> }>()
     function workspace(
@@ -673,7 +676,9 @@ export function runtimeFactory(library: typeof openLibrary) {
       if (!groupUrl || !groupToken || closing) return
       const store = library(home, env)
       try {
-        const identities = groupBeings(env, store.list())
+        const identities = groupBeings(env, store.list()).filter(
+          (identity) => !deleting.has(identity.name),
+        )
         const plans: { identity: Identity; items: PendingItem[]; memos: readonly Memo[] }[] = []
         for (const identity of identities) {
           const name = identity.name
@@ -862,6 +867,52 @@ export function runtimeFactory(library: typeof openLibrary) {
       },
       lifecycleFocus(name: string) {
         return openFocus(lifecycleDb, 'lifecycle:' + name, clock).read() ?? null
+      },
+      async deleteBeing(rawName: string): Promise<DeleteSummary> {
+        const name = text(rawName, 128)
+        const store = library(home, env)
+        let identities: Identity[]
+        try {
+          identities = store.list()
+        } finally {
+          store.close()
+        }
+        if (!identities.some((item) => item.name === name)) throw Error('NOT_FOUND')
+        if (identities.length <= 1) throw Error('LAST_BEING')
+        deleting.add(name)
+        async function stopActive() {
+          const live = active.get(name)
+          if (!live) return
+          live.stop.abort()
+          await live.done
+        }
+        try {
+          await stopActive()
+          clearTimeout(wakers.get(name) as ReturnType<typeof setTimeout>)
+          wakers.delete(name)
+          waiting.delete(name)
+          await channels.retire(name)
+          await lifecycleRunning
+          await stopActive()
+          const resident = residents.get(name)
+          if (resident) {
+            residents.delete(name)
+            await retire(resident)
+          }
+          last.delete(name)
+          groupBridges.delete(name)
+          backoffs.delete(name)
+          lifecycleFocus.delete(name)
+          lifecycleQueues.delete(name)
+          cache.clear()
+          const enrolled = db.prepare('SELECT id FROM personal_ids WHERE alias=?').get(name) as
+            | { id: string }
+            | undefined
+          if (enrolled) saved.remove(String(enrolled.id))
+          return deleteBeingData(home, name, { runtimeDb: db, lifecycleDb })
+        } finally {
+          deleting.delete(name)
+        }
       },
       tick() {
         const store = library(home, env)
