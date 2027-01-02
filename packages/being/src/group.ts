@@ -173,7 +173,7 @@ export class InMemoryGroupBridge implements GroupBridge {
 
 export type GroupTransport = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
+  init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; json(): Promise<unknown> }>
 
 export function httpGroupBridge(config: {
@@ -181,27 +181,44 @@ export function httpGroupBridge(config: {
   token: string
   transport: GroupTransport
   being?: string
+  timeoutMs?: number
 }): GroupBridge {
   const base = config.baseURL.replace(/\/+$/u, '')
   const withBeing = (path: string) => {
     if (!config.being) return path
     return path + (path.includes('?') ? '&' : '?') + 'being=' + encodeURIComponent(config.being)
   }
+  const timeoutMs = config.timeoutMs ?? 8000
   const request = async <T>(
     path: string,
     method = 'GET',
     body?: string,
   ): Promise<T> => {
-    const response = await config.transport(base + withBeing(path), {
-      method,
-      headers: {
-        Authorization: `Bearer ${config.token}`,
-        'Content-Type': 'application/json',
-      },
-      ...(body === undefined ? {} : { body }),
-    })
-    if (!response.ok) throw new ToolFailure('UNAVAILABLE')
-    return (await response.json()) as T
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const response = await Promise.race([
+        config.transport(base + withBeing(path), {
+          method,
+          headers: {
+            Authorization: `Bearer ${config.token}`,
+            'Content-Type': 'application/json',
+          },
+          signal: controller.signal,
+          ...(body === undefined ? {} : { body }),
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort()
+            reject(new ToolFailure('UNAVAILABLE'))
+          }, timeoutMs)
+        }),
+      ])
+      if (!response.ok) throw new ToolFailure('UNAVAILABLE')
+      return (await response.json()) as T
+    } finally {
+      clearTimeout(timer)
+    }
   }
   const id = (group: string) => encodeURIComponent(group)
   return {
@@ -430,7 +447,15 @@ export function groupToolsFromEnv(
   const token = env.FRIDAY_BEING_GROUP_BRIDGE_TOKEN
   if (!url || !token || !transport) return
   if (!groupBeings(env, [being]).length) return
-  const raw = httpGroupBridge({ baseURL: url, token, transport, being: being.name })
+  const raw = httpGroupBridge({
+    baseURL: url,
+    token,
+    transport,
+    being: being.name,
+    ...(env.FRIDAY_BEING_GROUP_BRIDGE_TIMEOUT_MS === undefined
+      ? {}
+      : { timeoutMs: Number(env.FRIDAY_BEING_GROUP_BRIDGE_TIMEOUT_MS) }),
+  })
   const bridge: GroupBridge = onEvent
     ? {
         ...raw,
