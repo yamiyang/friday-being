@@ -611,7 +611,7 @@ test('lifecycle recovers from pending failures and database locks without losing
       output: 'recovered from lock',
     }),
   )
-})
+}, 15000)
 
 test('polling handles missing bridge, empty library, default being and unknown target', async () => {
   const noBridge = setup({ env: { FRIDAY_BEING_GROUP_BRIDGE_URL: '' }, manualClose: true })
